@@ -214,9 +214,7 @@ package body Disk_Files is
       Cuts := Cuts + 1;
       Seed := U64 (Cuts) * 16#9E37_79B9_7F4A_7C15#;
       Ada.Directories.Create_Path (Target);
-      if Ada.Directories.Exists (Base & "/note") then
-         Ada.Directories.Copy_File (Base & "/note", Target & "/note");
-      end if;
+      Ada.Directories.Copy_File (Base & "/note", Target & "/note");
       for D in Slot loop
          if Files (D) /= No_File then
             Copy := File
@@ -272,7 +270,12 @@ package body Disk_Files is
       if Cut_Every > 0 then
          Next_Cut := Next_Cut - 1;
          if Next_Cut = 0 then
-            Save_Cut;
+            if Ada.Directories.Exists (To_String (Cut_Directory) & "/note")
+            then
+               Save_Cut;
+            else
+               Next_Cut := Cut_Every;
+            end if;
          end if;
       end if;
    end Tracked_Write;

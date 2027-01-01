@@ -58,9 +58,12 @@ To finish, unmount and run `./raid stop data`. Never kill the server with
 `kill -9` while the file system is mounted. `sh tests/serve.sh` tests all this.
 
 `sh tests/powerloss.sh` checks that files survive a power loss at many points.
-An FFS with a log (`mount -o log`) has a limit of its own in NetBSD 11.1: a plain
-`fsync` of a new small file returns before the file is safe, and a power loss
-soon after can lose it. This does not depend on the array.
+`MEASURE=1 sh tests/powerloss.sh 60` counts what known weaknesses lose.
+
+An FFS with a log (`mount -o log`) has a problem of its own in NetBSD 11.1:
+`fsync` can return before a small file is safe, and a power loss soon after loses
+the new file, or what was added to an old one. It happens on any disk:
+`sh tests/fsync_log.sh` shows it without RAID.
 
 ## Structure
 
@@ -77,6 +80,6 @@ soon after can lose it. This does not depend on the array.
   between two steps, never during one.
 - A power loss while writing to an array that already lost a disk may corrupt
   other blocks of the stripe being written, even of files saved long before.
-  `DEGRADED=1 sh tests/powerloss.sh 40` shows it.
+  `MEASURE=1 sh tests/powerloss.sh 60` shows it.
 - Flushes do not wait for the real disk unless `--sync` is given. The simulated
   power loss does not depend on it.

@@ -36,16 +36,64 @@ Tested with simulated power losses while files were written and disks were
 added, removed, replaced, rebuilt or the array converted: no file reported as
 safe was lost, with and without an FFS log.
 
-Open problem: a RAID 5 that already lost a disk and has no spare can corrupt
-files that were safe, when the power fails during a write to the same stripe
-(1 of 40 simulated power losses). Resync cannot help, because the lost block was
-only in the parity.
+Open problem: while a RAID 5 lacks a disk, a power loss during a write can
+corrupt other files of the same stripe, even old ones. Seen in 1 of 160 simulated
+power losses without a spare, and in 2 of 180 with one, of which only 20 fell
+during the rebuild. RAID 6 can suffer it too, though the tests did not show it. Resync
+cannot help, because the lost block was only in the parity. The journal below
+closes this gap.
+
+## Journal area
+Every disk reserves 16 MiB for a journal, apart from the slack, which may be in
+use when the journal is needed. The space is reserved from the first version of
+the on-disk format for real disks; the journal itself comes later.
+
+RAID 5 and 6 use it for every write by default: a power loss may also take a
+disk with it, and then a healthy array has the same problem. An option limits it
+to stripes that lack a disk, for speed. A mirror does not need it.
+
+Before writing to a stripe, save in the journal the XOR of the data blocks that
+will not change, and wait for the disk. For a small write it is the old parity
+XOR the old data. Only then write. After a power loss, the parity is computed
+again from that XOR and the blocks now on the disks.
+
+- A write to a missing block itself saves its new contents.
+- RAID 6 saves one block for P and one for Q, in two disks each, because it may
+  still lose another disk.
+- Entries have a checksum and a sequence number. An incomplete entry is ignored;
+  only the newest of each stripe counts.
+- With the option on, zones that never used the missing disk, or were already
+  rebuilt, do not use the journal.
+- With a spare, zones that receive writes are rebuilt first, but writes do not
+  wait for that.
+- To be detailed before coding: when a write changes several blocks of a stripe
+  and one of their disks is lost, the XOR is not enough for that block. Saving
+  the new blocks would be.
+
+Never go on in silence: when an array starts with unfinished writes, a missing
+disk and no journal entry to solve it, name the suspect zones and ask for
+confirmation. Now the simulator clears the mark without a warning.
+
+## Small writes
+To be done in the kernel module. Now every small write reads the whole stripe.
+Reading only the old data and the old parity is enough: new parity = old parity
+XOR old data XOR new data. With 12 disks that is 2 reads instead of 12. When most
+of the stripe changes, reading the rest is cheaper; use whichever reads less.
 
 ## Next step
-To be agreed: close that gap, for example by saving each stripe in a small
-journal before writing it while the array is degraded. Other candidates: virtual
-disks instead of files, and how much background work may slow applications down
-(now one step per 32 requests).
+The kernel module, on real disks. pud(4) was only a quick way to get a device:
+`pud/` and `raid serve` stay as they are. The simulator stays too, because it
+tests power losses without risk.
+
+1. The `raid` command accepts real disks, still without a module.
+2. Module that only reads: finds the disks, shows the device, unloads cleanly.
+3. Writes: FFS on the device.
+4. Disk errors: the disk leaves the array and the spare takes over.
+5. Online changes with the file system mounted.
+
+The first version has one array and handles one request at a time. The core stays
+the same; a thin C layer does the disk access and the device, a kernel thread
+does the background work, and the `raid` command sends requests to the module.
 
 ## Zone width
 - RAID 5 and 6: computed (disks minus spares) up to a configurable cap, 12 by

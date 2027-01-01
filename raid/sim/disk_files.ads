@@ -43,8 +43,8 @@ package Disk_Files is
 
    --  From now on, about every Every writes, save in a new directory under
    --  Directory the disks as a power loss at that moment could leave them.
-   --  The program goes on. A file named note in Directory is saved too, so
-   --  that a test can tell what was safe by then.
+   --  The program goes on. Nothing is saved until a file named note is in
+   --  Directory. It is saved too, so that a test can tell what was safe.
    procedure Save_Power_Losses (Directory : String; Every : Positive);
 
    --  Really wait for the disk on each flush. Not needed to survive a

@@ -98,9 +98,15 @@ scenario() {
 	run mount mount -t ffs $OPTIONS /dev/flex-data "$M" || exit 1
 	"$WORK/durable" write "$M" cuts/note > writer.log 2>&1 &
 	writer=$!
+	for try in $(seq 1 300); do
+		[ -s cuts/note ] && break
+		sleep 0.1
+	done
+	# skip those from before the first safe file, and one being saved now
+	first=$(($(ls cuts | grep -c cut) + 2))
 	[ $# -eq 0 ] || ok "$@"
 	for try in $(seq 1 600); do
-		[ -e "cuts/cut$((LIMIT + 1))" ] && break
+		[ -e "cuts/cut$((first + LIMIT))" ] && break
 		kill -0 $writer 2>/dev/null || break
 		sleep 0.1
 	done
@@ -112,19 +118,21 @@ scenario() {
 	stop
 	top=$(pwd)
 	cuts=0
+	at=$first
 	lost=0
 	busy=0
-	while [ $cuts -lt "$LIMIT" ] && [ -e "cuts/cut$((cuts + 1))" ]; do
+	while [ $cuts -lt "$LIMIT" ] && [ -e "cuts/cut$((at + 1))" ]; do
 		cuts=$((cuts + 1))
-		cd "cuts/cut$cuts" || exit 1
-		if [ ! -e note ]; then
-			cd "$top"
-			continue
-		fi
+		cd "cuts/cut$at" || exit 1
 		"$RAID" status data > out 2>&1
-		grep -Eq 'State: +(ok|DEGRADED)' out || busy=$((busy + 1))
-		check_cut "$name, cut $cuts"
-		cd "$top" && rm -rf "cuts/cut$cuts"
+		when=settled
+		grep -Eq 'State: +(ok|DEGRADED)' out || {
+			busy=$((busy + 1))
+			when="during the change"
+		}
+		check_cut "$name, cut $cuts ($when)"
+		cd "$top" && rm -rf "cuts/cut$at"
+		at=$((at + 1))
 	done
 	[ $cuts -gt 3 ] || fail "$name: only $cuts power losses"
 	echo "    $name: $cuts power losses ($busy during a change), $lost bad"
@@ -136,17 +144,27 @@ new() {					# new NAME TYPE
 	ok resize data --size "${3:-12M}" --yes
 }
 
-# DEGRADED=1: only measure a known weakness, a RAID 5 that already lost a disk
-# and has no spare. Losses are expected.
-if [ -n "$DEGRADED" ]; then
+# MEASURE=1: only count what known weaknesses lose. Losses are expected.
+if [ -n "$MEASURE" ]; then
+	export OLD PLAIN_FSYNC
 	LOG=yes
-	EVERY=60
+	EVERY=20
+	OLD=50
+	new rebuild5 raid5 24M;	scenario "RAID 5 rebuilding" fail data disk3.img --yes
+	new rebuild6 raid6 24M;	scenario "RAID 6 rebuilding" fail data disk3.img --yes
 	start degraded
 	disks 6 11264
 	ok create data --type raid5 --spares 0 $(names 0 5) --yes
-	ok resize data --size 12M --yes
+	ok resize data --size 24M --yes
 	ok fail data disk2.img --yes
-	scenario "RAID 5 without a disk"
+	scenario "RAID 5 without a disk or spare"
+	OLD=0
+	EVERY=60
+	LIMIT=12
+	PLAIN_FSYNC=1
+	new fsynclog raid5;	scenario "FFS with a log, plain fsync"
+	LOG=no
+	new fsync raid5;	scenario "FFS without a log, plain fsync"
 	exit
 fi
 
