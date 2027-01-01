@@ -74,6 +74,11 @@ Never go on in silence: when an array starts with unfinished writes, a missing
 disk and no journal entry to solve it, name the suspect zones and ask for
 confirmation. Now the simulator clears the mark without a warning.
 
+A RAID 6 that lacks one disk can name the exact stripes: the lost block computed
+from P and from Q differs when a write was cut. That shows the error, but not
+which value is right, so it does not replace the journal. With two disks missing
+nothing can be compared, and the whole zone is suspect.
+
 ## Small writes
 To be done in the kernel module. Now every small write reads the whole stripe.
 Reading only the old data and the old parity is enough: new parity = old parity
