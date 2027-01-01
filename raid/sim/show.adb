@@ -2,6 +2,7 @@ with Ada.Strings.Fixed;     use Ada.Strings.Fixed;
 with Ada.Strings.Unbounded; use Ada.Strings.Unbounded;
 with Ada.Text_IO;           use Ada.Text_IO;
 with Options;               use Options;
+with Raid.Engine;
 with Raid.Layout;
 with Store;
 
@@ -32,7 +33,15 @@ package body Show is
    procedure Status (S : State) is
       Now  : constant Integer := Protection (S);
       Lost : Natural := 0;
+      Todo : Raid.Engine.Summary;
+
+      function Percent return String is
+        (" " & Image (S.Steps_Done * 100
+                      / Integer'Max (1, S.Steps_Done
+                                        + Raid.Engine.Steps (Todo)))
+         & "%");
    begin
+      Raid.Engine.Plan (S, Todo);
       for Id in 0 .. S.Zone_Limit - 1 loop
          if S.Zones (Id).In_Use then
             Lost := Lost + Lost_Count (S.Zones (Id));
@@ -44,8 +53,11 @@ package body Show is
       Line ("Spares", Image (S.Current.Spares));
       Line ("State",
             (if Now < 0 then "FAILED"
+             elsif Todo.Rebuilds > 0 then "REBUILDING" & Percent
              elsif Lost > 0 then "DEGRADED"
-             elsif S.Reorganizing then "REORGANIZING"
+             elsif S.Reorganizing then "REORGANIZING" & Percent
+             elsif S.Swap_From /= None or else S.Rebalance then
+                "REPLACING" & Percent
              else "ok"));
       Line ("Protection",
             (if Now < 0 then "data was lost"

@@ -62,7 +62,33 @@ package Raid.Data is
       Id      : Zone_Id;
       Number  : Natural;
       Buffer  : in out Stripe;
-      Changed : Parity.Lost_List;
+      Changed : Parity.Flag_List;
+      Ok      : in out Boolean);
+
+   --  The background operations. They only write to free space, except for
+   --  Resync_Zone, and leave the tables alone.
+
+   --  Make P and Q match the data again. A zone with lost data is left as it
+   --  is: nothing tells which of its blocks is right.
+   procedure Resync_Zone
+     (S : Tables.State; Id : Zone_Id; Ok : in out Boolean);
+
+   procedure Copy_Piece
+     (S : Tables.State; Id : Zone_Id; Col : Column; To : Slot;
+      Piece : Piece_Id; Ok : in out Boolean);
+
+   --  Recompute a lost piece into free space.
+   procedure Rebuild_Piece
+     (S : Tables.State; Id : Zone_Id; Col : Column; To : Slot;
+      Piece : Piece_Id; Ok : in out Boolean);
+
+   --  Write a new zone with the contents of the given slices.
+   procedure Build_Zone
+     (S       : Tables.State;
+      Kind    : Raid_Kind;
+      Width   : Zone_Width;
+      Members : Tables.Member_List;
+      Slices  : Tables.Slice_List;
       Ok      : in out Boolean);
 
 end Raid.Data;

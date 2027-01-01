@@ -1,9 +1,12 @@
 with Ada.Strings.Fixed; use Ada.Strings.Fixed;
+with Ada.Strings.Unbounded;
 with Ada.Text_IO;       use Ada.Text_IO;
 with Interfaces.C;
+with Disk_Files;
 with Options;           use Options;
 with Raid;              use Raid;
 with Raid.Data;
+with Raid.Engine;       use Raid.Engine;
 with Raid.Layout;
 with Raid.Parity;
 with Raid.Tables;       use Raid.Tables;
@@ -277,7 +280,7 @@ package body Commands is
       Length  : Disk_Offset;
       Ok      : Boolean := True;
       Active  : Any_Zone := None;
-      Changed : Raid.Parity.Lost_List := (others => False);
+      Changed : Raid.Parity.Flag_List := (others => False);
       Where   : Raid.Data.Place := (None, 0, 0);
       Next    : Raid.Data.Place;
       Matches : Boolean;
@@ -407,6 +410,188 @@ package body Commands is
       end if;
    end Check;
 
+   Work_Options : constant String := " --yes --steps --sync ";
+
+   function Plural (Count : Natural; What : String) return String is
+     (Image (Count) & " " & What & (if Count = 1 then "" else "s"));
+
+   --  Save the tables and do the work they call for, until it ends or the
+   --  number of steps the user asked for is reached.
+   procedure Do_Work is
+      A       : Action;
+      Ok      : Boolean := True;
+      Left    : Natural := Number ("--steps", Natural'Last);
+      Done    : array (Data_Action) of Natural := (others => 0);
+      Synced  : Natural := 0;
+      Stopped : Boolean := False;
+   begin
+      Raid.Data.Commit (S, Ok);
+      Check_IO (Ok);
+      Erase_Released;
+      loop
+         Next (S, A);
+         exit when A.Kind in Nothing | Blocked;
+         if A.Kind in Data_Action then
+            if Left = 0 then
+               Stopped := True;
+               exit;
+            end if;
+            Left := Left - 1;
+            Done (A.Kind) := Done (A.Kind) + 1;
+         elsif A.Kind = Resync then
+            Synced := Synced + 1;
+         end if;
+         Execute (S, A, Ok);
+         Check_IO (Ok);
+         if A.Kind = End_Swap then
+            Promote (S.Swap_From, S.Swap_To);
+         elsif A.Kind = Finish and then S.Reorganizing then
+            for D in Slot loop
+               if S.Disks (D).Leaving then
+                  Release (D);
+               end if;
+            end loop;
+         end if;
+         Apply (S, A);
+         Raid.Data.Commit (S, Ok);
+         Check_IO (Ok);
+         Erase_Released;
+      end loop;
+
+      if Synced > 0 then
+         Put_Line ("Recomputed the parity of " & Plural (Synced, "zone")
+                   & " after a power loss.");
+      end if;
+      if Done (Rebuild) > 0 then
+         Put_Line ("Rebuilt " & Plural (Done (Rebuild), "piece") & ".");
+      end if;
+      if Done (Move) > 0 then
+         Put_Line ("Moved " & Plural (Done (Move), "piece") & ".");
+      end if;
+      if Done (Build) > 0 then
+         Put_Line ("Wrote " & Plural (Done (Build), "new zone") & ".");
+      end if;
+      if Stopped then
+         Put_Line ("Stopped early. Continue with: raid resume "
+                   & S.Name (1 .. S.Name_Last));
+      elsif A.Kind = Blocked then
+         Put_Line ("The work is paused until the failed disk is replaced.");
+      elsif Protection (S) < 0 then
+         Put_Line ("Data was lost: too many disks failed.");
+      elsif Protection (S) < Raid.Layout.Parities (S.Current.Kind) then
+         Put_Line ("No spare space left: degraded until the failed disk is "
+                   & "replaced.");
+      else
+         Put_Line ("Done.");
+      end if;
+   end Do_Work;
+
+   procedure Fail is
+      D    : Slot;
+      Dies : Boolean := False;
+   begin
+      Parse (Work_Options);
+      Expect (2, "an array name and a disk");
+      Load (Arg (1), Write => True);
+      D := Find_Disk (Arg (2));
+      if S.Disks (D).State = Failed then
+         raise Refused with Arg (2) & " has already failed";
+      end if;
+      for Id in 0 .. S.Zone_Limit - 1 loop
+         if S.Zones (Id).In_Use and then Holds (S.Zones (Id), D)
+           and then Lost_Count (S.Zones (Id))
+                    = Raid.Layout.Parities (S.Zones (Id).Kind)
+         then
+            Dies := True;
+         end if;
+      end loop;
+      if Dies then
+         Line ("Warning", "the array does not survive this failure; data "
+               & "will be lost");
+         Confirm;
+      end if;
+      if not S.Reorganizing then
+         S.Steps_Done := 0;
+      end if;
+      --  The file of a failed disk is never read or written again.
+      if D = S.Swap_From then
+         Disk_Files.Detach (D);
+         Promote (D, S.Swap_To);
+      else
+         Disk_Files.Detach (D);
+      end if;
+      Lose_Disk (S, D);
+      Put_Line ("Disk " & Image (D) & " failed.");
+      Do_Work;
+   end Fail;
+
+   procedure Check_New_Disk (Path : String) is
+      Needed : constant Natural := S.Pieces;
+   begin
+      Check_Unclaimed (Path);
+      if Pieces_In (Path, S.Piece_Blocks) < Needed then
+         raise Refused with Path & " is too small: it holds "
+           & Plural (Pieces_In (Path, S.Piece_Blocks), "piece")
+           & " and the array uses " & Image (Needed);
+      end if;
+   end Check_New_Disk;
+
+   procedure Replace is
+      Old    : Slot;
+      Broken : Boolean;
+      Result : Summary;
+   begin
+      Parse (Work_Options);
+      Expect (3, "an array name, the old disk and the new disk");
+      Load (Arg (1), Write => True);
+      Old := Find_Disk (Arg (2));
+      Broken := S.Disks (Old).State = Failed;
+      Check_New_Disk (Arg (3));
+      if Any_Dead (S) then
+         raise Refused with "the array has lost data";
+      elsif S.Swap_From /= None then
+         raise Refused with "another disk is being replaced; run: raid resume "
+           & Arg (1);
+      elsif S.Disks (Old).Leaving then
+         raise Refused with Arg (2) & " is leaving the array";
+      elsif S.Reorganizing and then not Broken then
+         raise Refused with "a reorganization is in progress; run: raid "
+           & "resume " & Arg (1);
+      end if;
+      if Broken then
+         S.Disks (Old) := (Working, False, New_Uid);
+         S.Rebalance := True;
+      else
+         for D in Slot loop
+            if S.Disks (D).State = Unused then
+               S.Swap_To := D;
+            end if;
+         end loop;
+         S.Swap_From := Old;
+         S.Disks (S.Swap_To) := (Working, False, New_Uid);
+      end if;
+      if not S.Reorganizing then
+         S.Steps_Done := 0;
+      end if;
+      Plan (S, Result);
+      Line ("Replace", "disk " & Image (Old) & ", "
+            & Ada.Strings.Unbounded.To_String (Paths (Old)) & " -> "
+            & Arg (3));
+      Line ("Work", "rebuild " & Plural (Result.Rebuilds, "piece")
+            & ", copy " & Plural (Result.Moves, "piece"));
+      Confirm;
+      Join ((if Broken then Old else S.Swap_To), Arg (3));
+      Do_Work;
+   end Replace;
+
+   procedure Resume is
+   begin
+      Parse (Work_Options);
+      Expect (1, "an array name");
+      Load (Arg (1), Write => True);
+      Do_Work;
+   end Resume;
+
    procedure Run (Name : String) is
    begin
       if Name = "create" then
@@ -419,6 +604,12 @@ package body Commands is
          Write;
       elsif Name = "check" then
          Check;
+      elsif Name = "fail" then
+         Fail;
+      elsif Name = "replace" then
+         Replace;
+      elsif Name = "resume" then
+         Resume;
       elsif Name = "wipe" then
          Wipe;
       else

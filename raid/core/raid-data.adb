@@ -9,8 +9,14 @@ package body Raid.Data is
    Length : Natural;
    Zero   : constant Block := (others => 0);
 
+   --  P and Q as found on the disks.
    Disk_P : Block;
    Disk_Q : Block;
+
+   --  The stripe being read, and the one being written.
+   Source   : Stripe;
+   Output   : Stripe;
+   Transfer : Block;
 
    function Locate
      (S : State; Slice : Slice_Id; Offset : Natural) return Place
@@ -127,22 +133,24 @@ package body Raid.Data is
       end loop;
    end Read_Stripe;
 
-   procedure Write_Stripe
+   --  Write a stripe to these members, which need not be in the tables.
+   procedure Write_Columns
      (S       : State;
-      Id      : Zone_Id;
+      Kind    : Raid_Kind;
+      Width   : Zone_Width;
+      Members : Member_List;
       Number  : Natural;
       Buffer  : in out Stripe;
-      Changed : Parity.Lost_List;
+      Changed : Parity.Flag_List;
       Ok      : in out Boolean)
    is
-      Z     : Zone renames S.Zones (Id);
-      Count : constant Positive := Layout.Data_Columns (Z.Kind, Z.Width);
+      Count : constant Positive := Layout.Data_Columns (Kind, Width);
 
       procedure Put (Col : Column; Item : Block) is
       begin
-         if not Z.Members (Col).Lost then
+         if not Members (Col).Lost then
             IO.Write_Block
-              (Z.Members (Col).Disk, Block_Offset (S, Z.Members (Col), Number),
+              (Members (Col).Disk, Block_Offset (S, Members (Col), Number),
                Item, Ok);
          end if;
       end Put;
@@ -150,14 +158,138 @@ package body Raid.Data is
       Parity.Compute (Buffer.Data, Count, Buffer.P, Buffer.Q);
       for I in 0 .. Count - 1 loop
          if Changed (I) then
-            Put (Layout.Data_Column (Z.Kind, Z.Width, Number, I),
+            Put (Layout.Data_Column (Kind, Width, Number, I),
                  Buffer.Data (I));
          end if;
       end loop;
-      Put (Layout.P_Column (Z.Kind, Z.Width, Number), Buffer.P);
-      if Z.Kind = Raid6 then
-         Put (Layout.Q_Column (Z.Width, Number), Buffer.Q);
+      Put (Layout.P_Column (Kind, Width, Number), Buffer.P);
+      if Kind = Raid6 then
+         Put (Layout.Q_Column (Width, Number), Buffer.Q);
       end if;
+   end Write_Columns;
+
+   procedure Write_Stripe
+     (S       : State;
+      Id      : Zone_Id;
+      Number  : Natural;
+      Buffer  : in out Stripe;
+      Changed : Parity.Flag_List;
+      Ok      : in out Boolean) is
+   begin
+      Write_Columns
+        (S, S.Zones (Id).Kind, S.Zones (Id).Width, S.Zones (Id).Members,
+         Number, Buffer, Changed, Ok);
    end Write_Stripe;
+
+   procedure Resync_Zone (S : State; Id : Zone_Id; Ok : in out Boolean) is
+      Z       : Zone renames S.Zones (Id);
+      Matches : Boolean;
+      No_Data : constant Parity.Flag_List := (others => False);
+   begin
+      if Lost_Count (Z) > 0 then
+         return;
+      end if;
+      for Number in 0 .. S.Piece_Blocks - 1 loop
+         Read_Stripe (S, Id, Number, Source, Matches, Ok);
+         if not Matches then
+            Write_Stripe (S, Id, Number, Source, No_Data, Ok);
+         end if;
+      end loop;
+   end Resync_Zone;
+
+   procedure Copy_Piece
+     (S : State; Id : Zone_Id; Col : Column; To : Slot; Piece : Piece_Id;
+      Ok : in out Boolean)
+   is
+      Target : constant Member := (To, Piece, False, None);
+   begin
+      for Number in 0 .. S.Piece_Blocks - 1 loop
+         IO.Read_Block
+           (S.Zones (Id).Members (Col).Disk,
+            Block_Offset (S, S.Zones (Id).Members (Col), Number),
+            Transfer, Ok);
+         IO.Write_Block
+           (To, Block_Offset (S, Target, Number), Transfer, Ok);
+      end loop;
+   end Copy_Piece;
+
+   procedure Rebuild_Piece
+     (S : State; Id : Zone_Id; Col : Column; To : Slot; Piece : Piece_Id;
+      Ok : in out Boolean)
+   is
+      Z       : Zone renames S.Zones (Id);
+      Target  : constant Member := (To, Piece, False, None);
+      Matches : Boolean;
+   begin
+      for Number in 0 .. S.Piece_Blocks - 1 loop
+         Read_Stripe (S, Id, Number, Source, Matches, Ok);
+         if Col = Layout.P_Column (Z.Kind, Z.Width, Number) then
+            IO.Write_Block
+              (To, Block_Offset (S, Target, Number), Source.P, Ok);
+         elsif Z.Kind = Raid6
+           and then Col = Layout.Q_Column (Z.Width, Number)
+         then
+            IO.Write_Block
+              (To, Block_Offset (S, Target, Number), Source.Q, Ok);
+         else
+            for I in 0 .. Layout.Data_Columns (Z.Kind, Z.Width) - 1 loop
+               if Layout.Data_Column (Z.Kind, Z.Width, Number, I) = Col then
+                  IO.Write_Block
+                    (To, Block_Offset (S, Target, Number), Source.Data (I),
+                     Ok);
+               end if;
+            end loop;
+         end if;
+      end loop;
+   end Rebuild_Piece;
+
+   --  Read one block of the volume, recomputing it if its disk was lost.
+   procedure Read_Logical
+     (S : State; Slice : Slice_Id; Offset : Natural; Item : out Block;
+      Ok : in out Boolean)
+   is
+      Where   : constant Place := Locate (S, Slice, Offset);
+      Z       : Zone renames S.Zones (Where.Zone);
+      M       : Member renames Z.Members
+        (Layout.Data_Column (Z.Kind, Z.Width, Where.Stripe, Where.Index));
+      Matches : Boolean;
+   begin
+      if M.Lost then
+         Read_Stripe (S, Where.Zone, Where.Stripe, Source, Matches, Ok);
+         Item := Source.Data (Where.Index);
+      else
+         IO.Read_Block
+           (M.Disk, Block_Offset (S, M, Where.Stripe), Item, Ok);
+      end if;
+   end Read_Logical;
+
+   procedure Build_Zone
+     (S       : State;
+      Kind    : Raid_Kind;
+      Width   : Zone_Width;
+      Members : Member_List;
+      Slices  : Slice_List;
+      Ok      : in out Boolean)
+   is
+      Count : constant Positive := Layout.Data_Columns (Kind, Width);
+      Index : Natural;
+      Slice : Any_Slice;
+      Everything : constant Parity.Flag_List := (others => True);
+   begin
+      for Number in 0 .. S.Piece_Blocks - 1 loop
+         for I in 0 .. Count - 1 loop
+            Index := Number * Count + I;
+            Slice := Slices (Index / S.Piece_Blocks);
+            if Slice = None or else S.Slice_Zone (Slice) = None then
+               Output.Data (I) := Zero;
+            else
+               Read_Logical (S, Slice, Index mod S.Piece_Blocks,
+                             Output.Data (I), Ok);
+            end if;
+         end loop;
+         Write_Columns
+           (S, Kind, Width, Members, Number, Output, Everything, Ok);
+      end loop;
+   end Build_Zone;
 
 end Raid.Data;

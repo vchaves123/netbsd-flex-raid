@@ -5,7 +5,7 @@ package Raid.Parity
 is
    --  Data blocks of a stripe in volume order, whatever their columns.
    type Block_List is array (Column) of Block;
-   type Lost_List is array (Column) of Boolean;
+   type Flag_List is array (Column) of Boolean;
 
    --  Compute P, and Q as well, from the first Count data blocks.
    procedure Compute

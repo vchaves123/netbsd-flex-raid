@@ -16,6 +16,11 @@ package Commands is
      & "  map NAME [--zone N] [--disks FIRST-LAST]" & NL
      & "  write NAME --all | --offset SIZE --length SIZE" & NL
      & "  check NAME" & NL
-     & "  wipe DISK [--yes]";
+     & "  fail NAME DISK" & NL
+     & "  replace NAME OLD-DISK NEW-DISK [--yes]" & NL
+     & "  resume NAME" & NL
+     & "  wipe DISK [--yes]" & NL
+     & "DISK is a file in DIRECTORY, or a disk number shown by status." & NL
+     & "Commands that move data also take --steps N, to stop early.";
 
 end Commands;

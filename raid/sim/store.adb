@@ -160,8 +160,48 @@ package body Store is
       Paths (Disk) := To_Unbounded_String (Path);
    end Join;
 
+   Released : array (Slot) of Disk_Files.File :=
+     (others => Disk_Files.No_File);
+
+   procedure Release (Disk : Slot) is
+   begin
+      Released (Disk) := Disk_Files.File_Of (Disk);
+      Disk_Files.Detach (Disk);
+      Paths (Disk) := Null_Unbounded_String;
+   end Release;
+
+   procedure Promote (From, To : Slot) is
+      Item : constant Disk_Files.File := Disk_Files.File_Of (To);
+      Path : constant Unbounded_String := Paths (To);
+   begin
+      Disk_Files.Detach (To);
+      Paths (To) := Null_Unbounded_String;
+      Release (From);
+      Disk_Files.Attach (From, Item);
+      Paths (From) := Path;
+   end Promote;
+
+   procedure Erase_Released is
+      use type Disk_Files.File;
+      Ok : Boolean;
+   begin
+      for Item of Released loop
+         if Item /= Disk_Files.No_File then
+            Disk_Files.Erase_Meta (Item, Ok);
+            Disk_Files.Close (Item);
+            Check_IO (Ok);
+         end if;
+      end loop;
+   end Erase_Released;
+
    function Find_Disk (Path : String) return Slot is
    begin
+      if (for all C of Path => C in '0' .. '9') and then Path'Length in 1 .. 2
+        and then Integer'Value (Path) in Slot
+        and then Current.Disks (Integer'Value (Path)).State /= Unused
+      then
+         return Integer'Value (Path);
+      end if;
       for D in Slot loop
          if Current.Disks (D).State /= Unused and then Paths (D) = Path then
             return D;

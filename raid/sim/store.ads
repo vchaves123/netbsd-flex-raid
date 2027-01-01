@@ -25,7 +25,16 @@ package Store is
    --  Open a file that will join the array as a new disk.
    procedure Join (Disk : Slot; Path : String);
 
-   --  Number of the disk with this file name.
+   --  The new disk of a finished replacement takes over number From. The old
+   --  one, if still readable, loses its metadata on the next Release_Old.
+   procedure Promote (From, To : Slot);
+   --  Forget a disk that is no longer part of the array.
+   procedure Release (Disk : Slot);
+   --  Erase the metadata of disks released since the last call. Call it only
+   --  after the change was committed.
+   procedure Erase_Released;
+
+   --  Number of the disk with this file name, or with this number.
    function Find_Disk (Path : String) return Slot;
 
    --  Largest number of pieces that fit in a file.
