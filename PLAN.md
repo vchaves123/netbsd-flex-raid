@@ -62,6 +62,16 @@ stays the same and only some pieces move.
   no command. If a reorganization is running, it pauses, the rebuild goes first,
   and then it resumes by itself.
 
+## Inspecting an array
+Read-only commands.
+- `raid status data`: type, width, spares, state with progress, capacity, one
+  line per disk, and how many more failures the array survives right now.
+- `raid map data`: one column per disk, one row per piece, showing the zone
+  (`Z0`), spare (`sp`) or slack (`sl`) at each place.
+- `raid map data --zone 0`: one row per stripe, showing numbered data, P and Q
+  blocks (`D0`, `P0`, `Q0`), and `--` for a disk the zone does not use.
+- `--disks 0-11` limits the map to some disks. Each row stays on one line.
+
 ## Open items
 Background rate, slack size, NetBSD integration, admin commands.
 
