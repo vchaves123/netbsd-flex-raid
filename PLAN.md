@@ -17,11 +17,17 @@ Keep the core (layout, parity, tables, data movement) separate from I/O.
 - Blocks tagged with their logical address.
 - Inject disk failures and interrupted writes.
 
+## Array as a disk
+`raid serve` presents the array to NetBSD as a real disk through pud(4), and it
+can be formatted with FFS and mounted. Requests and background work take turns
+in one program. The driver in `pud/` is a corrected copy: the one in NetBSD 11.1
+can crash or hang the kernel. To shrink, unmount, shrink the file system, then
+the array. resize_ffs only shrinks FFSv1.
+
 ## Next step
-Present the array to NetBSD as a real disk from a userland program, with pud(4),
-so that it can be formatted with FFS and mounted. The core stays the same. The
-test VM has putter(4) in the kernel but no pud module yet. Writes and background
-work must then run side by side, which the simulator does not do.
+To be agreed. Candidates: test power loss with a mounted file system, use
+virtual disks instead of files, decide how much background work may slow
+applications down (now one step per 32 requests).
 
 ## Zone width
 - RAID 5 and 6: computed (disks minus spares) up to a configurable cap, 12 by

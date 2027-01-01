@@ -18,6 +18,8 @@ package body Disk_Files is
      (Fd : int; Offset : Long_Long_Integer; Whence : int)
       return Long_Long_Integer
      with Import, Convention => C, External_Name => "lseek";
+   function C_Flock (Fd : int; Operation : int) return int
+     with Import, Convention => C, External_Name => "flock";
    function C_Fsync (Fd : int) return int
      with Import, Convention => C, External_Name => "fsync";
 
@@ -80,6 +82,12 @@ package body Disk_Files is
    begin
       return (if Result < 0 then 0 else Disk_Offset (Result));
    end Size;
+
+   function Lock (Item : File) return Boolean is
+      Exclusive_No_Wait : constant := 2 + 4;
+   begin
+      return C_Flock (int (Item), Exclusive_No_Wait) = 0;
+   end Lock;
 
    function Meta_Offset (Item : File; Copy : Meta_Copy) return Disk_Offset is
      (if Copy = 0 then 0

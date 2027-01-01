@@ -1,4 +1,3 @@
-with Ada.Command_Line;            use Ada.Command_Line;
 with Ada.Containers.Indefinite_Ordered_Maps;
 with Ada.Strings.Fixed;           use Ada.Strings.Fixed;
 with Ada.Strings.Unbounded;
@@ -14,22 +13,24 @@ package body Options is
    procedure Parse (Names : String) is
       I : Positive := 2;
    begin
-      while I <= Argument_Count loop
+      Values.Clear;
+      Arguments.Clear;
+      while I <= Command_Line.Last_Index loop
          declare
-            Item : constant String := Argument (I);
+            Item : constant String := Command_Line (I);
          begin
             if Item'Length > 2 and then Head (Item, 2) = "--" then
                if Index (Names & " --dir ", " " & Item & " ") = 0 then
                   raise Usage_Error with "unknown option " & Item;
                elsif Item = "--yes" or else Item = "--all"
-                 or else Item = "--sync"
+                 or else Item = "--sync" or else Item = "--parity"
                then
                   Values.Include (Item, "");
-               elsif I = Argument_Count then
+               elsif I = Command_Line.Last_Index then
                   raise Usage_Error with Item & " needs a value";
                else
                   I := I + 1;
-                  Values.Include (Item, Argument (I));
+                  Values.Include (Item, Command_Line (I));
                end if;
             else
                Arguments.Append (Item);
@@ -37,6 +38,10 @@ package body Options is
          end;
          I := I + 1;
       end loop;
+      --  A server keeps its own directory and way of flushing.
+      if Store.Serving then
+         return;
+      end if;
       if Has ("--dir") then
          Store.Directory :=
            Ada.Strings.Unbounded.To_Unbounded_String (Values ("--dir"));

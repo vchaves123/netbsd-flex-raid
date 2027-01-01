@@ -19,7 +19,9 @@ GNATMAKE=	PATH=${GNAT_BIN}:$$PATH gnatmake -q -Icore -Isim -Itests \
 
 all:
 	mkdir -p build/obj
-	${GNATMAKE} -o raid sim/raid_main.adb -cargs ${ADAFLAGS}
+	${CC} -Wall -Werror -O2 -c sim/pud_glue.c -o build/pud_glue.o
+	${GNATMAKE} -o raid sim/raid_main.adb -cargs ${ADAFLAGS} \
+	    -largs build/pud_glue.o
 
 test: all
 	${GNATMAKE} -o build/test_core tests/test_core.adb -cargs ${ADAFLAGS}

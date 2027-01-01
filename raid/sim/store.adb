@@ -1,6 +1,7 @@
 with Ada.Directories;
 with Ada.Streams.Stream_IO;
 with Disk_Files;
+with Interfaces.C;
 with Raid.Data;
 with Raid.Metadata;
 
@@ -13,6 +14,16 @@ package body Store is
    function Full_Path (Path : String) return String is
      (if Path'Length > 0 and then Path (Path'First) = '/' then Path
       else To_String (Directory) & "/" & Path);
+
+   function Socket_Path (Name : String) return String is
+     (To_String (Directory) & "/.raid-" & Name & ".sock");
+
+   procedure Lock (Item : Disk_Files.File; Path : String) is
+   begin
+      if not Disk_Files.Lock (Item) then
+         raise Refused with Path & " is in use by another raid program";
+      end if;
+   end Lock;
 
    function Name_Of (S : State) return String is (S.Name (1 .. S.Name_Last));
 
@@ -113,6 +124,9 @@ package body Store is
                   --  One generation behind is normal after a power loss.
                   if Scratch.Generation + 1 >= Current.Generation then
                      Late (D) := Scratch.Generation < Current.Generation;
+                     if Write then
+                        Lock (Item, Path);
+                     end if;
                      Disk_Files.Attach (D, Item);
                      Item := Disk_Files.No_File;
                   end if;
@@ -121,8 +135,23 @@ package body Store is
          end loop;
       end Connect;
 
+      function Connect_To_Server
+        (Path : Interfaces.C.char_array) return Interfaces.C.int
+        with Import, Convention => C, External_Name => "glue_connect";
+
       Ok : Boolean := True;
    begin
+      if Serving then
+         if Name_Of (Current) /= Name then
+            raise Refused with "this server only has " & Name_Of (Current);
+         end if;
+         return;
+      end if;
+      Server_Connection := Integer
+        (Connect_To_Server (Interfaces.C.To_C (Socket_Path (Name))));
+      if Server_Connection >= 0 then
+         raise Served_Elsewhere;
+      end if;
       Scan (Pick'Access);
       if not Found then
          raise Refused with "no array named " & Name & " in "
@@ -156,6 +185,7 @@ package body Store is
       if not Ok then
          raise Refused with "cannot open " & Path;
       end if;
+      Lock (Item, Path);
       Disk_Files.Attach (Disk, Item);
       Paths (Disk) := To_Unbounded_String (Path);
    end Join;
@@ -281,6 +311,7 @@ package body Store is
       if not Ok then
          raise Refused with "cannot open " & Path;
       end if;
+      Lock (Item, Path);
       Disk_Files.Erase_Meta (Item, Ok);
       Disk_Files.Close (Item);
       Check_IO (Ok);

@@ -55,6 +55,16 @@ package Raid.Data is
       Ok      : in out Boolean)
      with Pre => not Tables.Dead (S.Zones (Id));
 
+   --  Read one block of the volume, recomputing it if its disk was lost.
+   procedure Read_Logical
+     (S      : Tables.State;
+      Slice  : Slice_Id;
+      Offset : Natural;
+      Item   : out Block;
+      Ok     : in out Boolean)
+     with Pre => S.Slice_Zone (Slice) /= None
+                 and then Offset < S.Piece_Blocks;
+
    --  Compute P and Q and write the data blocks of Changed plus P and Q.
    --  Columns without a working disk are skipped.
    procedure Write_Stripe

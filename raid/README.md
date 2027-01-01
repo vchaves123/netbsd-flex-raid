@@ -34,6 +34,29 @@ After `make`, run one group of tests with `sh tests/run.sh step3`.
 
 Run `raid` with no arguments for the full list of commands.
 
+## Use it as a disk
+
+This needs root and the corrected module in `../pud`. With an array named
+`data` in the current directory:
+
+    ./raid serve data &
+    newfs -O 2 /dev/rflex-data
+    mount -t ffs /dev/flex-data /mnt
+
+All other commands work meanwhile, and disks can fail or be added. To grow the
+file system after the array: unmount, then `resize_ffs -y /dev/rflex-data`.
+
+To shrink, the order matters. resize_ffs only shrinks FFSv1 (`newfs -O 1`), and
+takes the size in sectors of 512 bytes:
+
+    umount /mnt
+    resize_ffs -y -s 122880 /dev/rflex-data     # 60 MiB
+    fsck_ffs -f /dev/rflex-data
+    ./raid resize data --size 60M
+
+To finish, unmount and run `./raid stop data`. Never kill the server with
+`kill -9` while the file system is mounted. `sh tests/serve.sh` tests all this.
+
 ## Structure
 
 | Directory | Contents |

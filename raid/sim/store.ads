@@ -8,11 +8,24 @@ package Store is
    --  Raised with a message for the user. Nothing was changed.
    Refused : exception;
 
+   --  Raised by Load when a server has the array. Server_Connection can carry
+   --  the command to it.
+   Served_Elsewhere  : exception;
+   Server_Connection : Integer := -1;
+
+   --  This process is the server: the array stays loaded between commands.
+   Serving       : Boolean := False;
+   Device_In_Use : Boolean := False;
+   Stop_Serving  : Boolean := False;
+
+   function Socket_Path (Name : String) return String;
+
    Directory : Unbounded_String := To_Unbounded_String (".");
 
    --  The array being worked on, and the file name of each disk.
    Current : Raid.Tables.State;
-   Paths   : array (Slot) of Unbounded_String;
+   type Path_List is array (Slot) of Unbounded_String;
+   Paths   : Path_List;
 
    --  Load the array with this name. A disk that is absent or out of date is
    --  handled as failed.

@@ -1,3 +1,4 @@
+with Ada.Exceptions;    use Ada.Exceptions;
 with Ada.Strings.Fixed; use Ada.Strings.Fixed;
 with Ada.Strings.Unbounded;
 with Ada.Text_IO;       use Ada.Text_IO;
@@ -12,7 +13,9 @@ with Raid.Parity;
 with Raid.Tables;       use Raid.Tables;
 with Show;              use Show;
 with Store;             use Store;
+with Server;
 with Tags;
+with Work;
 
 package body Commands is
 
@@ -35,6 +38,10 @@ package body Commands is
    begin
       if Has ("--yes") then
          return;
+      end if;
+      if Serving then
+         raise Refused with "confirmation needed; use --yes while the array is "
+           & "being served";
       end if;
       if Isatty (0) = 0 then
          raise Refused with "confirmation needed; use --yes in a script";
@@ -318,6 +325,10 @@ package body Commands is
          raise Usage_Error with "--length is required";
       end if;
       Load (Arg (1), Write => True);
+      if Serving then
+         raise Refused with "write would destroy the file system; stop the "
+           & "server first";
+      end if;
       Volume := Disk_Offset (S.Current.Slices) * Slice_Bytes (S);
       First := Size ("--offset", 0);
       Length := Size ("--length", Volume);
@@ -360,10 +371,13 @@ package body Commands is
       Good, Bad : Natural := 0;
       Ok        : Boolean := True;
       Matches   : Boolean;
+      --  Only the write command leaves tags to compare with.
+      Has_Tags    : Boolean;
    begin
-      Parse ("");
+      Parse (" --parity ");
       Expect (1, "an array name");
       Load (Arg (1), Write => False);
+      Has_Tags := not Has ("--parity") and then not Serving;
       for Id in 0 .. S.Zone_Limit - 1 loop
          if S.Zones (Id).In_Use and then Dead (S.Zones (Id)) then
             Lost := Lost + Slice_Total (S.Zones (Id)) * S.Piece_Blocks;
@@ -387,7 +401,9 @@ package body Commands is
                      Logical : Disk_Offset;
                   begin
                      --  Ignore space the volume does not use yet.
-                     if Slice /= None and then Slice < S.Current.Slices then
+                     if Has_Tags and then Slice /= None
+                       and then Slice < S.Current.Slices
+                     then
                         Logical :=
                           Disk_Offset (Slice) * Disk_Offset (S.Piece_Blocks)
                           + Disk_Offset (Block mod S.Piece_Blocks);
@@ -410,13 +426,15 @@ package body Commands is
          end if;
       end loop;
       Check_IO (Ok);
-      Line ("Blocks", Image (Written) & " written, " & Image (Empty)
-            & " empty, " & Image (Wrong) & " wrong, " & Image (Lost)
-            & " lost");
+      if Has_Tags then
+         Line ("Blocks", Image (Written) & " written, " & Image (Empty)
+               & " empty, " & Image (Wrong) & " wrong, " & Image (Lost)
+               & " lost");
+      end if;
       Line ("Parity", Image (Good) & " stripes ok, " & Image (Bad) & " bad");
       if Wrong + Lost + Bad > 0 then
          raise Refused with "the check found errors";
-      elsif Written + Empty /= S.Current.Slices * S.Piece_Blocks then
+      elsif Has_Tags and then Written + Empty /= S.Current.Slices * S.Piece_Blocks then
          raise Refused with "part of the volume has no place on the disks";
       end if;
    end Check;
@@ -438,6 +456,11 @@ package body Commands is
       Raid.Data.Commit (S, Ok);
       Check_IO (Ok);
       Erase_Released;
+      if Serving then
+         Put_Line ("Any work left goes on in the background; see: raid status "
+                   & S.Name (1 .. S.Name_Last));
+         return;
+      end if;
       loop
          Next (S, A);
          exit when A.Kind in Nothing | Blocked;
@@ -451,21 +474,7 @@ package body Commands is
          elsif A.Kind = Resync then
             Synced := Synced + 1;
          end if;
-         Execute (S, A, Ok);
-         Check_IO (Ok);
-         if A.Kind = End_Swap then
-            Promote (S.Swap_From, S.Swap_To);
-         elsif A.Kind = Finish and then S.Reorganizing then
-            for D in Slot loop
-               if S.Disks (D).Leaving then
-                  Release (D);
-               end if;
-            end loop;
-         end if;
-         Apply (S, A);
-         Raid.Data.Commit (S, Ok);
-         Check_IO (Ok);
-         Erase_Released;
+         Work.Perform (A);
       end loop;
 
       if Synced > 0 then
@@ -802,6 +811,9 @@ package body Commands is
       Line ("Volume", Volume_Image (S.Current.Slices) & " -> "
             & Volume_Image (Natural (Slices)));
       if Slices < Disk_Offset (S.Current.Slices) then
+         if Device_In_Use then
+            raise Refused with "the device is in use; unmount it first";
+         end if;
          Line ("Warning", "shrink the file system first; everything beyond "
                & "the new size will be lost");
          Confirm;
@@ -823,6 +835,35 @@ package body Commands is
       end if;
       Do_Work;
    end Resize;
+
+   procedure Serve is
+   begin
+      if Serving then
+         raise Refused with "the array is already being served";
+      end if;
+      Parse (" --major --sync ");
+      Expect (1, "an array name");
+      Load (Arg (1), Write => True);
+      if Any_Dead (S) then
+         raise Refused with "the array has lost data";
+      end if;
+      --  Majors 144 to 159 are for local use.
+      Server.Run (Arg (1), Number ("--major", 144));
+   end Serve;
+
+   procedure Stop is
+   begin
+      Parse ("");
+      Expect (1, "an array name");
+      Load (Arg (1), Write => False);
+      if not Serving then
+         raise Refused with "the array is not being served";
+      elsif Device_In_Use then
+         raise Refused with "the device is in use; unmount it first";
+      end if;
+      Stop_Serving := True;
+      Put_Line ("Stopping.");
+   end Stop;
 
    procedure Run (Name : String) is
    begin
@@ -854,9 +895,49 @@ package body Commands is
          Resize;
       elsif Name = "wipe" then
          Wipe;
+      elsif Name = "serve" then
+         Serve;
+      elsif Name = "stop" then
+         Stop;
       else
          raise Usage_Error with "unknown command " & Name;
       end if;
    end Run;
+
+   --  Options that only make sense when the command does the work itself.
+   procedure Check_Served_Options is
+   begin
+      if Serving
+        and then (for some Item of Options.Command_Line =>
+                    Item = "--steps" or else Item = "--crash-after")
+      then
+         raise Refused with "--steps and --crash-after do not work while the "
+           & "array is being served";
+      end if;
+   end Check_Served_Options;
+
+   function Execute return Natural is
+
+      procedure Report (Message : String) is
+      begin
+         Put_Line (Standard_Error, "raid: " & Message);
+      end Report;
+   begin
+      Check_Served_Options;
+      Run (Options.Command_Line.First_Element);
+      return 0;
+   exception
+      when E : Usage_Error =>
+         Report (Exception_Message (E));
+         return 2;
+      when E : Refused =>
+         Report (Exception_Message (E));
+         return 1;
+      when Cancelled =>
+         Report ("cancelled; nothing was changed");
+         return 1;
+      when Served_Elsewhere =>
+         return Server.Forward;
+   end Execute;
 
 end Commands;

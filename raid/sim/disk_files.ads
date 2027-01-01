@@ -10,6 +10,9 @@ package Disk_Files is
    procedure Open (Path : String; Result : out File; Ok : out Boolean);
    procedure Close (Item : in out File);
    function Size (Item : File) return Disk_Offset;
+   --  Keep other raid programs from changing the file while it is open.
+   --  False when one of them has it already.
+   function Lock (Item : File) return Boolean;
 
    --  Offset of each metadata copy.
    function Meta_Offset (Item : File; Copy : Meta_Copy) return Disk_Offset;

@@ -243,7 +243,6 @@ package body Raid.Data is
       end loop;
    end Rebuild_Piece;
 
-   --  Read one block of the volume, recomputing it if its disk was lost.
    procedure Read_Logical
      (S : State; Slice : Slice_Id; Offset : Natural; Item : out Block;
       Ok : in out Boolean)

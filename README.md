@@ -4,8 +4,10 @@ A study project: a flexible software RAID for NetBSD (mirror, RAID 5 and RAID 6
 with distributed spare, online grow, shrink and conversion), with kernel code
 written in Ada on top of a thin C layer.
 
-**Status:** a simulator that uses ordinary files as disks is working. There is no
-kernel driver yet.
+**Status:** a simulator that uses ordinary files as disks is working,
+and it can present the array as a real disk, formatted with FFS and mounted.
+There is no RAID kernel driver yet.
+
 This is a learning project and is not affiliated with the NetBSD Foundation.
 
 See [PLAN.md](PLAN.md) for the agreed plan and the
@@ -17,6 +19,7 @@ discussion.
 | Directory | What it is |
 |---|---|
 | `raid/` | The RAID core and its [simulator](raid/README.md) |
+| `pud/` | [Corrected copy](pud/README.md) of the NetBSD driver that lets a program act as a disk |
 | `hello_c/` | Minimal kernel module in C, to validate the build environment |
 | `hello_ada/` | Minimal kernel module in Ada with a C layer |
 | `range_ada/` | Shows an Ada range check failing inside the kernel |
@@ -36,5 +39,6 @@ outside 0 .. 7. Use it only in a disposable virtual machine.
 
 ## License
 
-BSD 2-Clause (see [LICENSE](LICENSE)), except the `system.ads` files, which are
-derived from GNAT and carry their own license notice.
+BSD 2-Clause (see [LICENSE](LICENSE)), except the `system.ads` files, derived
+from GNAT, and the driver in `pud/`, from NetBSD. They carry their own license
+notices.

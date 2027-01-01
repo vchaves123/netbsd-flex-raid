@@ -65,6 +65,10 @@ package body Show is
                   & (if Now = 1 then "" else "s") & " now"));
       Line ("Capacity",
             Size_Image (Disk_Offset (S.Current.Slices) * Slice_Bytes (S)));
+      if Store.Serving then
+         Line ("Device", "/dev/flex-" & S.Name (1 .. S.Name_Last)
+               & (if Store.Device_In_Use then ", in use" else ""));
+      end if;
       New_Line;
       Put_Line ("DISK  STATE     PIECES  PATH");
       for D in Slot loop

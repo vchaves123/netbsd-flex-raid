@@ -9,10 +9,13 @@ package Options is
    package String_Lists is new Ada.Containers.Indefinite_Vectors
      (Positive, String);
 
-   Arguments : String_Lists.Vector;
+   --  The whole command line. The first item is the command.
+   Command_Line : String_Lists.Vector;
+   Arguments    : String_Lists.Vector;
 
    --  Names is the list of options the command takes, each surrounded by
-   --  spaces. Options that take no value are --yes, --all and --sync.
+   --  spaces. Options that take no value are --yes, --all, --sync
+   --  and --parity.
    procedure Parse (Names : String);
 
    function Has (Name : String) return Boolean;
