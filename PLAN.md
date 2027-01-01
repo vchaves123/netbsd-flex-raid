@@ -26,16 +26,23 @@ the cap, width stays fixed and new disks only receive moved pieces.
 
 ## Hot spares
 0 to 3, chosen by the user and distributed. Warn below 1 per 12 disks (rounded
-up); never change the count automatically. When a disk is added, ask whether it
-becomes data or spare. As spare, the width stays the same and only some pieces
-move.
+up); never change the count automatically. Added disks become data unless the
+add command raises the spare count. If every added disk goes to spare, the width
+stays the same and only some pieces move.
 
 ## Adding disks and failures
 - At most 36 disks per array.
 - One add command takes a list of disks and starts the reorganization at once,
-  a single pass for the whole list.
+  a single pass for the whole list. Example: `raid add disk8 disk9 --spares 2`.
+- `--spares N` is the resulting total, not an increment. Without it, the count
+  does not change.
+- Before starting, add shows disks, spares, width, capacity (before and after)
+  and the work involved, then asks for confirmation.
+- `--yes` skips the confirmation, for scripts. It does not skip safety checks.
+  Without a terminal and without `--yes`, the command fails and changes nothing.
 - When a disk fails, rebuilding into the spare space starts immediately, with
-  no command.
+  no command. If a reorganization is running, it pauses, the rebuild goes first,
+  and then it resumes by itself.
 
 ## Open items
 Background rate, slack size, NetBSD integration, admin commands.
