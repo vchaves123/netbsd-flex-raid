@@ -18,7 +18,8 @@ Keep the core (layout, parity, tables, data movement) separate from I/O.
 - Inject disk failures and interrupted writes.
 
 ## Next step (no code)
-Define what the simulator must let the user do: commands and their output.
+The simulator commands are defined below. Decide the slack size, then review the
+whole plan before writing code.
 
 ## Zone width
 Computed (disks minus spares) up to a configurable cap, 12 by default. Beyond
@@ -84,8 +85,25 @@ Read-only commands.
 - Simulator only: `--steps N` stops the work after N pieces, to inspect it or
   inject another failure. `raid resume data` continues.
 
+## Shrinking and converting
+- `raid resize data --size 24M` sets the volume size. It warns that the file
+  system must be shrunk first, which the RAID cannot verify, and asks for
+  confirmation.
+- `raid remove data disk6.img disk7.img` moves the data off the listed disks and
+  releases them.
+- `raid convert data --type raid5` changes the array type. The summary warns when
+  protection drops.
+- Remove and convert show a summary and ask for confirmation. Both refuse if the
+  volume does not fit in the result, even with `--yes`.
+
+## Testing power loss (simulator only)
+- `--crash-after N` kills the program abruptly after N writes, with no cleanup,
+  unlike `--steps`. `raid resume data` then continues.
+- `raid check data` reads everything and verifies that each block is in the right
+  place and that P and Q match.
+
 ## Open items
-Background rate, slack size, NetBSD integration, admin commands.
+Background rate, slack size, NetBSD integration.
 
 ## Existing experiments
 - hello_ada/, range_ada/: Ada modules proven in the kernel (NetBSD 11.1 test VM).
