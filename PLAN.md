@@ -72,6 +72,18 @@ Read-only commands.
   blocks (`D0`, `P0`, `Q0`), and `--` for a disk the zone does not use.
 - `--disks 0-11` limits the map to some disks. Each row stays on one line.
 
+## Failing and replacing a disk
+- `raid fail data disk3.img` simulates a disk failure and starts the rebuild.
+- Each lost piece is rebuilt on a disk that does not already hold that zone.
+- `raid replace data disk3.img disk8.img` shows a summary, asks for confirmation
+  (`--yes` skips it) and copies the rebuilt pieces to the new disk, which frees
+  the spare. Without a spare, it rebuilds straight onto the new disk.
+- Replace also works on a disk that has not failed, copying from it directly so
+  that protection is never reduced.
+- Refuses a disk that is too small or belongs to another array.
+- Simulator only: `--steps N` stops the work after N pieces, to inspect it or
+  inject another failure. `raid resume data` continues.
+
 ## Open items
 Background rate, slack size, NetBSD integration, admin commands.
 
