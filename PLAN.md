@@ -24,6 +24,13 @@ in one program. The driver in `pud/` is a corrected copy: the one in NetBSD 11.1
 can crash or hang the kernel. To shrink, unmount, shrink the file system, then
 the array. resize_ffs only shrinks FFSv1.
 
+## Later: shrink while mounted
+A goal, not for now: shrink the volume with the file system mounted. FFS cannot
+shrink while mounted, so `raid resize` refuses to shrink a device in use. That
+refusal is a temporary guard, not part of the design: the core must stay able to
+shrink online. Once a file system can do it, the order stays the same: the file
+system leaves the end of the volume first, then the array cuts it.
+
 ## Next step
 To be agreed. Candidates: test power loss with a mounted file system, use
 virtual disks instead of files, decide how much background work may slow
