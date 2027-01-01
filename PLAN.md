@@ -30,10 +30,28 @@ up); never change the count automatically. Added disks become data unless the
 add command raises the spare count. If every added disk goes to spare, the width
 stays the same and only some pieces move.
 
+## Disks and names
+- Every array has a name, used by all commands.
+- The same commands take ordinary files (simulator) or devices (NetBSD). Only
+  the I/O layer knows the difference.
+- A disk is recognized by the ID in its header, never by file or device name.
+
+## Creating an array
+`raid create data --type raid6 --spares 1 disk0.img disk1.img ...`
+- `--type` is required: mirror, raid5 or raid6.
+- `--spares` defaults to 1 per 12 disks (rounded up), `--max-width` to 12.
+- Shows a summary and asks for confirmation. `--yes` works as in add.
+- Refuses, changing nothing: too few disks (2, 3 or 4 by type, plus spares),
+  more than 36, a repeated disk, or a disk that belongs to another array, even
+  with `--yes`.
+- Reusing a disk from an old array requires `raid wipe` first.
+- The smallest disk sets the size used. The summary reports the unused excess.
+
 ## Adding disks and failures
 - At most 36 disks per array.
 - One add command takes a list of disks and starts the reorganization at once,
-  a single pass for the whole list. Example: `raid add disk8 disk9 --spares 2`.
+  a single pass for the whole list. Example:
+  `raid add data disk8.img disk9.img --spares 2`.
 - `--spares N` is the resulting total, not an increment. Without it, the count
   does not change.
 - Before starting, add shows disks, spares, width, capacity (before and after)
