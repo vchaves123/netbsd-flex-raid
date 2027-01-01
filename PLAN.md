@@ -1,6 +1,6 @@
 # Flexible RAID for NetBSD: agreed plan
 
-Status (2027-01-01): architecture discussion only. Do not code until asked.
+Status (2027-01-01): stage 1, the simulator, is done (see [raid/](raid/README.md)).
 Design reference: [architecture slides](docs/flexible-raid-architecture.pptx).
 Where the slides differ from this plan, this plan wins.
 
@@ -17,9 +17,11 @@ Keep the core (layout, parity, tables, data movement) separate from I/O.
 - Blocks tagged with their logical address.
 - Inject disk failures and interrupted writes.
 
-## Next step (no code)
-The simulator design is complete and reviewed. Next comes stage 1 (the
-simulator), once the user asks to start coding.
+## Next step
+Present the array to NetBSD as a real disk from a userland program, with pud(4),
+so that it can be formatted with FFS and mounted. The core stays the same. The
+test VM has putter(4) in the kernel but no pud module yet. Writes and background
+work must then run side by side, which the simulator does not do.
 
 ## Zone width
 - RAID 5 and 6: computed (disks minus spares) up to a configurable cap, 12 by
@@ -117,8 +119,10 @@ tags to verify placement.
 
 ## Slack
 - 2 pieces per disk by default, set with `--slack` at creation.
-- Not yet proven sufficient. Use the simulator to test 1, 2 and 4 with a full
-  volume across disk counts, widths and types.
+- Tested with the simulator's planner on 17,844 changes of a full volume (2 to 20
+  disks, all types, some cases up to 36, 9 pieces per disk plus slack): 2, 3 and
+  4 always have enough room, 1 gets stuck in 13 cases. This is a test, not a
+  proof.
 - Before moving data, compute whether the whole operation can finish. If not,
   refuse and change nothing.
 

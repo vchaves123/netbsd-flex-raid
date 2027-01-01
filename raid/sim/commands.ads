@@ -26,6 +26,8 @@ package Commands is
      & "  resize NAME --size SIZE [--yes]" & NL
      & "  wipe DISK [--yes]" & NL
      & "DISK is a file in DIRECTORY, or a disk number shown by status." & NL
-     & "Commands that move data also take --steps N, to stop early.";
+     & "Commands that move data also take --steps N, to stop early." & NL
+     & "These and write take --crash-after N, to simulate a power loss during"
+     & NL & "write number N. Continue with resume.";
 
 end Commands;

@@ -105,6 +105,18 @@ package body Commands is
       end loop;
    end Check_Repeated;
 
+   Work_Options : constant String := 
+     " --yes --steps --crash-after --sync ";
+
+   --  From here on, count writes towards the simulated power loss.
+   procedure Arm_Crash is
+   begin
+      if Has ("--crash-after") then
+         Disk_Files.Crash_After
+           (Positive'Max (1, Number ("--crash-after", 1)));
+      end if;
+   end Arm_Crash;
+
    procedure Create is
       Disks   : Natural;
       Kind    : Raid_Kind;
@@ -298,7 +310,7 @@ package body Commands is
       end Finish_Stripe;
 
    begin
-      Parse (" --all --offset --length --sync ");
+      Parse (" --all --offset --length --crash-after --sync ");
       Expect (1, "an array name");
       if Has ("--all") = (Has ("--offset") or else Has ("--length")) then
          raise Usage_Error with "use --all, or --offset and --length";
@@ -317,6 +329,7 @@ package body Commands is
       elsif Any_Dead (S) then
          raise Refused with "the array has lost data";
       end if;
+      Arm_Crash;
 
       for B in First / Block_Bytes .. (First + Length) / Block_Bytes - 1 loop
          Next := Place_Of (B);
@@ -408,8 +421,6 @@ package body Commands is
       end if;
    end Check;
 
-   Work_Options : constant String := " --yes --steps --sync ";
-
    function Plural (Count : Natural; What : String) return String is
      (Image (Count) & " " & What & (if Count = 1 then "" else "s"));
 
@@ -423,6 +434,7 @@ package body Commands is
       Synced  : Natural := 0;
       Stopped : Boolean := False;
    begin
+      Arm_Crash;
       Raid.Data.Commit (S, Ok);
       Check_IO (Ok);
       Erase_Released;

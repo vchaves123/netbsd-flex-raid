@@ -4,7 +4,8 @@ A study project: a flexible software RAID for NetBSD (mirror, RAID 5 and RAID 6
 with distributed spare, online grow, shrink and conversion), with kernel code
 written in Ada on top of a thin C layer.
 
-**Status:** architecture discussion. The RAID described above is not implemented.
+**Status:** a simulator that uses ordinary files as disks is working. There is no
+kernel driver yet.
 This is a learning project and is not affiliated with the NetBSD Foundation.
 
 See [PLAN.md](PLAN.md) for the agreed plan and the
@@ -15,6 +16,7 @@ discussion.
 
 | Directory | What it is |
 |---|---|
+| `raid/` | The RAID core and its [simulator](raid/README.md) |
 | `hello_c/` | Minimal kernel module in C, to validate the build environment |
 | `hello_ada/` | Minimal kernel module in Ada with a C layer |
 | `range_ada/` | Shows an Ada range check failing inside the kernel |
