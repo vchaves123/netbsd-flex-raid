@@ -5,3 +5,4 @@ obj/
 *.kmod
 *.pptx
 !docs/*.pptx
+/raid/raid

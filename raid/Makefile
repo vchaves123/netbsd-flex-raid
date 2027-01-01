@@ -1,0 +1,37 @@
+# make               build the simulator, ./raid
+# make test          build and run all tests
+# make kernel-check  compile the core under the kernel restrictions
+GNAT_BIN?=	/usr/pkg/gcc14-gnat/bin
+RTS=		../hello_ada/rts
+ADC=		../hello_ada/gnat.adc
+CORE=		raid-layout raid-tables raid-metadata raid-data
+
+ADAFLAGS=	-O2 -gnat2022 -gnata -gnato -gnatwa -gnatwJ -gnatwe
+KFLAGS=		--RTS=${RTS} -gnatec=${ADC} -Icore -O2 -gnat2022 \
+		-gnatwa -gnatw.X -gnatwJ -gnatwe -gnato -fno-pic -fno-pie \
+		-fno-stack-protector -fno-omit-frame-pointer \
+		-fno-asynchronous-unwind-tables -mcmodel=kernel \
+		-mno-red-zone -mno-mmx -mno-sse -mno-avx -msoft-float
+GNATMAKE=	PATH=${GNAT_BIN}:$$PATH gnatmake -q -Icore -Isim -Itests \
+		-D build/obj
+
+.PHONY: all test kernel-check clean
+
+all:
+	mkdir -p build/obj
+	${GNATMAKE} -o raid sim/raid_main.adb -cargs ${ADAFLAGS}
+
+test: all
+	sh tests/run.sh
+
+kernel-check:
+	mkdir -p build/kernel
+	for unit in ${CORE}; do \
+	    ${GNAT_BIN}/gcc -c ${KFLAGS} core/$$unit.adb \
+	        -o build/kernel/$$unit.o || exit 1; \
+	done
+	ld -r -o build/kernel/core.o ${CORE:S,^,build/kernel/,:S,$,.o,}
+	nm -u build/kernel/core.o
+
+clean:
+	rm -rf build raid *.ali
