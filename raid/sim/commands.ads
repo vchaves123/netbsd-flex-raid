@@ -14,6 +14,8 @@ package Commands is
      & NL
      & "  status NAME" & NL
      & "  map NAME [--zone N] [--disks FIRST-LAST]" & NL
+     & "  write NAME --all | --offset SIZE --length SIZE" & NL
+     & "  check NAME" & NL
      & "  wipe DISK [--yes]";
 
 end Commands;

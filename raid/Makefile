@@ -4,7 +4,7 @@
 GNAT_BIN?=	/usr/pkg/gcc14-gnat/bin
 RTS=		../hello_ada/rts
 ADC=		../hello_ada/gnat.adc
-CORE=		raid-layout raid-tables raid-metadata raid-data
+CORE=		raid-layout raid-tables raid-metadata raid-parity raid-data
 
 ADAFLAGS=	-O2 -gnat2022 -gnata -gnato -gnatwa -gnatwJ -gnatwe
 KFLAGS=		--RTS=${RTS} -gnatec=${ADC} -Icore -O2 -gnat2022 \
@@ -22,6 +22,8 @@ all:
 	${GNATMAKE} -o raid sim/raid_main.adb -cargs ${ADAFLAGS}
 
 test: all
+	${GNATMAKE} -o build/test_core tests/test_core.adb -cargs ${ADAFLAGS}
+	build/test_core
 	sh tests/run.sh
 
 kernel-check:

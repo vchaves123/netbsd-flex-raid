@@ -5,9 +5,11 @@ with Options;           use Options;
 with Raid;              use Raid;
 with Raid.Data;
 with Raid.Layout;
+with Raid.Parity;
 with Raid.Tables;       use Raid.Tables;
 with Show;              use Show;
 with Store;             use Store;
+with Tags;
 
 package body Commands is
 
@@ -253,6 +255,158 @@ package body Commands is
       Put_Line (Arg (1) & " is free to use.");
    end Wipe;
 
+   --  Shared by write and check; too large for the stack.
+   Buffer : Raid.Data.Stripe;
+
+   --  Mark the zone about to be written and release the previous one, so that
+   --  after a power loss only marked zones need their parity recomputed.
+   procedure Mark_Dirty (Id, Previous : Any_Zone; Ok : in out Boolean) is
+   begin
+      if Previous /= None then
+         S.Zones (Previous).Dirty := False;
+      end if;
+      if Id /= None then
+         S.Zones (Id).Dirty := True;
+      end if;
+      Raid.Data.Commit (S, Ok);
+   end Mark_Dirty;
+
+   procedure Write is
+      Volume  : Disk_Offset;
+      First   : Disk_Offset;
+      Length  : Disk_Offset;
+      Ok      : Boolean := True;
+      Active  : Any_Zone := None;
+      Changed : Raid.Parity.Lost_List := (others => False);
+      Where   : Raid.Data.Place := (None, 0, 0);
+      Next    : Raid.Data.Place;
+      Matches : Boolean;
+
+      function Place_Of (Block : Disk_Offset) return Raid.Data.Place is
+        (Raid.Data.Locate
+           (S, Slice_Id (Block / Disk_Offset (S.Piece_Blocks)),
+            Natural (Block mod Disk_Offset (S.Piece_Blocks))));
+
+      procedure Finish_Stripe is
+      begin
+         if Where.Zone /= None then
+            Raid.Data.Write_Stripe
+              (S, Where.Zone, Where.Stripe, Buffer, Changed, Ok);
+            Changed := (others => False);
+         end if;
+      end Finish_Stripe;
+
+   begin
+      Parse (" --all --offset --length --sync ");
+      Expect (1, "an array name");
+      if Has ("--all") = (Has ("--offset") or else Has ("--length")) then
+         raise Usage_Error with "use --all, or --offset and --length";
+      elsif not Has ("--all") and then not Has ("--length") then
+         raise Usage_Error with "--length is required";
+      end if;
+      Load (Arg (1), Write => True);
+      Volume := Disk_Offset (S.Current.Slices) * Slice_Bytes (S);
+      First := Size ("--offset", 0);
+      Length := Size ("--length", Volume);
+      if First mod Block_Bytes /= 0 or else Length mod Block_Bytes /= 0 then
+         raise Refused with "offset and length must be multiples of 64K";
+      elsif First > Volume or else Length > Volume - First then
+         raise Refused with "beyond the end of the volume ("
+           & Size_Image (Volume) & ")";
+      elsif Any_Dead (S) then
+         raise Refused with "the array has lost data";
+      end if;
+
+      for B in First / Block_Bytes .. (First + Length) / Block_Bytes - 1 loop
+         Next := Place_Of (B);
+         if Next.Zone /= Where.Zone or else Next.Stripe /= Where.Stripe then
+            Finish_Stripe;
+            if Next.Zone /= Active then
+               Mark_Dirty (Next.Zone, Active, Ok);
+               Active := Next.Zone;
+            end if;
+            Raid.Data.Read_Stripe
+              (S, Next.Zone, Next.Stripe, Buffer, Matches, Ok);
+         end if;
+         Where := Next;
+         Tags.Fill (Buffer.Data (Next.Index), B);
+         Changed (Next.Index) := True;
+         Check_IO (Ok);
+      end loop;
+      Finish_Stripe;
+      if Active /= None then
+         Mark_Dirty (None, Active, Ok);
+      end if;
+      Check_IO (Ok);
+      Put_Line ("Wrote " & Size_Image (Length) & ".");
+   end Write;
+
+   procedure Check is
+      Written, Empty, Wrong, Lost : Natural := 0;
+      Good, Bad : Natural := 0;
+      Ok        : Boolean := True;
+      Matches   : Boolean;
+   begin
+      Parse ("");
+      Expect (1, "an array name");
+      Load (Arg (1), Write => False);
+      for Id in 0 .. S.Zone_Limit - 1 loop
+         if S.Zones (Id).In_Use and then Dead (S.Zones (Id)) then
+            Lost := Lost + Slice_Total (S.Zones (Id)) * S.Piece_Blocks;
+         elsif S.Zones (Id).In_Use then
+            for Number in 0 .. S.Piece_Blocks - 1 loop
+               Raid.Data.Read_Stripe (S, Id, Number, Buffer, Matches, Ok);
+               if Matches then
+                  Good := Good + 1;
+               else
+                  Bad := Bad + 1;
+               end if;
+               for I in 0 .. Raid.Layout.Data_Columns
+                                (S.Zones (Id).Kind, S.Zones (Id).Width) - 1
+               loop
+                  declare
+                     Block : constant Natural :=
+                       Number * Raid.Layout.Data_Columns
+                         (S.Zones (Id).Kind, S.Zones (Id).Width) + I;
+                     Slice : constant Any_Slice :=
+                       S.Zones (Id).Slices (Block / S.Piece_Blocks);
+                     Logical : Disk_Offset;
+                  begin
+                     --  Ignore space the volume does not use yet.
+                     if Slice /= None and then Slice < S.Current.Slices then
+                        Logical :=
+                          Disk_Offset (Slice) * Disk_Offset (S.Piece_Blocks)
+                          + Disk_Offset (Block mod S.Piece_Blocks);
+                        case Tags.Classify (Buffer.Data (I), Logical) is
+                           when Tags.Right => Written := Written + 1;
+                           when Tags.Empty => Empty := Empty + 1;
+                           when Tags.Wrong =>
+                              Wrong := Wrong + 1;
+                              if Wrong <= 10 then
+                                 Put_Line
+                                   ("wrong data in volume block"
+                                    & Logical'Image & ", zone " & Image (Id)
+                                    & ", stripe " & Image (Number));
+                              end if;
+                        end case;
+                     end if;
+                  end;
+               end loop;
+            end loop;
+         end if;
+      end loop;
+      Check_IO (Ok);
+      Line ("Blocks", Image (Written) & " written, " & Image (Empty)
+            & " empty, " & Image (Wrong) & " wrong, " & Image (Lost)
+            & " lost");
+      Line ("Parity", Image (Good) & " stripes ok, " & Image (Bad) & " bad");
+      if Wrong + Lost + Bad > 0 then
+         raise Refused with "the check found errors";
+      elsif Written + Empty /= S.Current.Slices * S.Piece_Blocks then
+         raise Refused with "part of the volume has no place on the disks";
+      end if;
+   end Check;
+
    procedure Run (Name : String) is
    begin
       if Name = "create" then
@@ -261,6 +415,10 @@ package body Commands is
          Status;
       elsif Name = "map" then
          Map;
+      elsif Name = "write" then
+         Write;
+      elsif Name = "check" then
+         Check;
       elsif Name = "wipe" then
          Wipe;
       else
