@@ -32,6 +32,7 @@ Simulator (in `raid/`; override `GNAT_BIN` for another toolchain location):
     sh tests/run.sh step3      # one group of tests, after make
     make kernel-check          # compile core/ under kernel restrictions
     sh tests/serve.sh          # FFS on the array; root, pud module loaded
+    sh tests/powerloss.sh      # power loss with FFS mounted; same needs
 
 Corrected pud(4) module (in `pud/`; `make`, `modload ./pud.kmod`, `sh tests/run.sh`). It cannot be unloaded: testing a new build needs a reboot. Never load the original driver; its bugs can crash the kernel.
 
@@ -56,7 +57,7 @@ The `raid5ee/` tests are one program with no option to run a single test. There 
 - **`core/` must pass `make kernel-check`:** no run-time library, no allocation, large buffers at package level instead of the stack. It reaches disks only through the `Raid.IO` spec, whose body is supplied by `sim/`.
 - **State:** `Raid.Tables.State` is the whole array. Zones are stored in the metadata; `Slice_Zone`, `Owner` and `Load` are derived from them.
 - **Work loop:** `Raid.Engine.Next` picks the next action from the tables alone, `Execute` does its I/O into free space, `Apply` changes the tables, and `Raid.Data.Commit` makes it take effect. Resuming is just calling `Next` again, and `Plan` runs the same loop without I/O to refuse work that could not finish.
-- **Server:** `sim/server.adb` handles one pud request or one background step at a time; `sim/pud_glue.c` is its C side. Other `raid` commands find it by its socket and run inside it, so they must not assume a fresh process. It must never touch its own device, and must keep running while the device is open.
+- **Server:** `sim/server.adb` handles one pud request or one background step at a time; `sim/pud_glue.c` is its C side. Other `raid` commands find it by its socket and run inside it, so they must not assume a fresh process. `serve --cuts` saves copies of the disks as a power loss would leave them, without disturbing the kernel. It must never touch its own device, and must keep running while the device is open.
 - **Crash safety:** `Commit` flushes the data before writing metadata, alternating between two copies per disk. In-place writes mark the zone dirty first. `tests/step5.sh` cuts the power at many points; run it after touching this order.
 
 ## Target design

@@ -841,11 +841,15 @@ package body Commands is
       if Serving then
          raise Refused with "the array is already being served";
       end if;
-      Parse (" --major --sync ");
+      Parse (" --major --sync --cuts --cut-every ");
       Expect (1, "an array name");
       Load (Arg (1), Write => True);
       if Any_Dead (S) then
          raise Refused with "the array has lost data";
+      end if;
+      if Has ("--cuts") then
+         Disk_Files.Save_Power_Losses
+           (Text ("--cuts"), Positive'Max (1, Number ("--cut-every", 100)));
       end if;
       --  Majors 144 to 159 are for local use.
       Server.Run (Arg (1), Number ("--major", 144));

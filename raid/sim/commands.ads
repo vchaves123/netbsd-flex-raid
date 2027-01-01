@@ -18,7 +18,7 @@ package Commands is
      & "  map NAME [--zone N] [--disks FIRST-LAST]" & NL
      & "  write NAME --all | --offset SIZE --length SIZE" & NL
      & "  check NAME [--parity]" & NL
-     & "  serve NAME [--major N] [--sync]" & NL
+     & "  serve NAME [--major N] [--sync] [--cuts DIR [--cut-every N]]" & NL
      & "  stop NAME" & NL
      & "  fail NAME DISK" & NL
      & "  replace NAME OLD-DISK NEW-DISK [--yes]" & NL
@@ -34,6 +34,7 @@ package Commands is
      & "These and write take --crash-after N, to simulate a power loss during"
      & NL & "write number N. Continue with resume." & NL
      & "serve makes the array a disk, /dev/flex-NAME. It needs root and the pud"
-     & NL & "module. Other commands for the array then run in the server.";
+     & NL & "module. With --cuts it also saves copies of the disks as a power loss"
+     & NL & "would leave them, about every N writes. Other commands for the array then run in the server.";
 
 end Commands;

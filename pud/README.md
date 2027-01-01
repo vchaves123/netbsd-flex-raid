@@ -18,6 +18,8 @@ problems found by reading it. The original files carry their own license.
    allocated in the kernel.
 7. A failed block request reports that nothing was transferred.
 8. A registration that is too short is refused.
+9. `DIOCGPARTINFO` returns its answer. Without it an FFS with a log cannot be
+   mounted.
 
 Requests are also queued without a gap in which the server could disappear.
 

@@ -1,4 +1,6 @@
 with Ada.Containers.Doubly_Linked_Lists;
+with Ada.Directories;
+with Ada.Strings.Fixed;
 with Ada.Strings.Unbounded; use Ada.Strings.Unbounded;
 with Ada.Text_IO;
 with GNAT.OS_Lib;
@@ -37,6 +39,12 @@ package body Disk_Files is
    Pending   : Undo_Lists.List;
    Countdown : Natural := 0;
    Seed      : U64 := 0;
+
+   --  Power losses saved while the program goes on.
+   Cut_Directory : Unbounded_String;
+   Cut_Every     : Natural := 0;
+   Next_Cut      : Natural := 0;
+   Cuts          : Natural := 0;
 
    function Get
      (Item : File; Data : Address; Bytes : Natural; Offset : Disk_Offset)
@@ -143,25 +151,37 @@ package body Disk_Files is
    end Random;
 
    --  Each unflushed write survives or is lost. Metadata, which spans many
-   --  sectors, may also survive in part.
+   --  sectors, may also survive in part. Only changes files of Source, and
+   --  does it in Target, its copy.
+   procedure Lose_Writes (Source, Target : File; Done : in out Boolean) is
+   begin
+      for Item of reverse Pending loop
+         if Item.Target = Source then
+            declare
+               Before : aliased constant String := To_String (Item.Before);
+               Lost   : constant U64 := Random (if Item.Torn then 3 else 2);
+               Bytes  : constant Natural :=
+                 (case Lost is
+                     when 0      => 0,
+                     when 1      => Before'Length,
+                     when others => Before'Length / 2);
+            begin
+               if Bytes > 0 then
+                  Done := Put (Target, Before'Address, Bytes, Item.Offset)
+                    and then Done;
+               end if;
+            end;
+         end if;
+      end loop;
+   end Lose_Writes;
+
    procedure Crash is
       Done : Boolean := True;
    begin
-      for Item of reverse Pending loop
-         declare
-            Before : aliased constant String := To_String (Item.Before);
-            Lost   : constant U64 := Random (if Item.Torn then 3 else 2);
-            Bytes  : constant Natural :=
-              (case Lost is
-                  when 0      => 0,
-                  when 1      => Before'Length,
-                  when others => Before'Length / 2);
-         begin
-            if Bytes > 0 then
-               Done := Put (Item.Target, Before'Address, Bytes, Item.Offset)
-                 and then Done;
-            end if;
-         end;
+      for Item of Files loop
+         if Item /= No_File then
+            Lose_Writes (Item, Item, Done);
+         end if;
       end loop;
       Ada.Text_IO.Put_Line
         (Ada.Text_IO.Standard_Error,
@@ -169,6 +189,58 @@ package body Disk_Files is
       Ada.Text_IO.Flush;
       GNAT.OS_Lib.OS_Exit (Crash_Status);
    end Crash;
+
+   procedure Save_Power_Losses (Directory : String; Every : Positive) is
+   begin
+      Cut_Directory := To_Unbounded_String (Directory);
+      Cut_Every := Every;
+      Next_Cut := Every;
+   end Save_Power_Losses;
+
+   procedure Save_Cut is
+      use Ada.Strings;
+
+      function Image (N : Natural) return String is
+        (Fixed.Trim (N'Image, Left));
+
+      Base   : constant String := To_String (Cut_Directory);
+      Target : constant String := Base & "/cut" & Image (Cuts + 1);
+      Buffer : aliased Block;
+      Copy   : File;
+      Done   : Boolean := True;
+      Left   : Disk_Offset;
+      Bytes  : Natural;
+   begin
+      Cuts := Cuts + 1;
+      Seed := U64 (Cuts) * 16#9E37_79B9_7F4A_7C15#;
+      Ada.Directories.Create_Path (Target);
+      if Ada.Directories.Exists (Base & "/note") then
+         Ada.Directories.Copy_File (Base & "/note", Target & "/note");
+      end if;
+      for D in Slot loop
+         if Files (D) /= No_File then
+            Copy := File
+              (GNAT.OS_Lib.Create_File
+                 (Target & "/disk" & Image (D) & ".img", GNAT.OS_Lib.Binary));
+            Left := Size (Files (D));
+            while Left > 0 and then Done loop
+               Bytes := Natural (Disk_Offset'Min (Left, Block_Bytes));
+               Done := Get (Files (D), Buffer'Address, Bytes,
+                            Size (Files (D)) - Left)
+                 and then Put (Copy, Buffer'Address, Bytes,
+                               Size (Files (D)) - Left);
+               Left := Left - Disk_Offset (Bytes);
+            end loop;
+            Lose_Writes (Files (D), Copy, Done);
+            Close (Copy);
+         end if;
+      end loop;
+      if not Done then
+         Ada.Text_IO.Put_Line
+           (Ada.Text_IO.Standard_Error, "raid: cannot save " & Target);
+      end if;
+      Next_Cut := Cut_Every / 2 + Natural (Random (U64 (Cut_Every))) + 1;
+   end Save_Cut;
 
    --  All array writes pass through here.
    procedure Tracked_Write
@@ -181,7 +253,7 @@ package body Disk_Files is
          Ok := False;
          return;
       end if;
-      if Countdown > 0 then
+      if Countdown > 0 or else Cut_Every > 0 then
          declare
             Before : aliased String (1 .. Bytes) := (others => ASCII.NUL);
          begin
@@ -195,6 +267,12 @@ package body Disk_Files is
          Countdown := Countdown - 1;
          if Countdown = 0 then
             Crash;
+         end if;
+      end if;
+      if Cut_Every > 0 then
+         Next_Cut := Next_Cut - 1;
+         if Next_Cut = 0 then
+            Save_Cut;
          end if;
       end if;
    end Tracked_Write;

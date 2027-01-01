@@ -41,6 +41,12 @@ package Disk_Files is
    --  were not flushed yet may or may not reach the disk.
    procedure Crash_After (Count : Positive);
 
+   --  From now on, about every Every writes, save in a new directory under
+   --  Directory the disks as a power loss at that moment could leave them.
+   --  The program goes on. A file named note in Directory is saved too, so
+   --  that a test can tell what was safe by then.
+   procedure Save_Power_Losses (Directory : String; Every : Positive);
+
    --  Really wait for the disk on each flush. Not needed to survive a
    --  simulated crash, and slow.
    Sync : Boolean := False;

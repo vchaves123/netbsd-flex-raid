@@ -32,6 +32,23 @@ enum {
 
 #define SECTOR	512
 
+/*
+ * The kernel asks for the size of a disk with a request of its own, which
+ * the system headers hide from programs. Copied from <sys/disklabel.h> and
+ * <sys/dkio.h>.
+ */
+struct partinfo {
+	uint64_t pi_offset;
+	uint64_t pi_size;
+	uint32_t pi_secsize;
+	uint32_t pi_bsize;
+	uint8_t	 pi_fstype;
+	uint8_t  pi_frag;
+	uint16_t pi_cpg;
+	uint32_t pi_fsize;
+};
+#define DIOCGPARTINFO	_IOW('d', 104, struct partinfo)
+
 static union {
 	struct pud_req			req;
 	struct pud_req_readwrite	rw;
@@ -220,6 +237,19 @@ do_ioctl(void)
 	case DIOCGDINFO:
 		fill_label(data);
 		return 0;
+	case DIOCGPARTINFO: {
+		/* Only the corrected pud(4) returns this to the kernel. */
+		struct partinfo *pi = data;
+
+		memset(pi, 0, sizeof(*pi));
+		pi->pi_size = volume_size / SECTOR;
+		pi->pi_secsize = SECTOR;
+		pi->pi_bsize = 65536;
+		pi->pi_fstype = FS_BSDFFS;
+		pi->pi_fsize = 2048;
+		pi->pi_frag = 8;
+		return 0;
+	}
 	case DIOCGSECTORSIZE:
 		*(u_int *)data = SECTOR;
 		return 0;
@@ -232,11 +262,6 @@ do_ioctl(void)
 	case DIOCCACHESYNC:
 		return -1;
 	default:
-		/*
-		 * This includes DIOCGPARTINFO: its definition does not say
-		 * that it returns data, so pud(4) would drop the answer and
-		 * the kernel would use garbage.
-		 */
 		return ENOTTY;
 	}
 }

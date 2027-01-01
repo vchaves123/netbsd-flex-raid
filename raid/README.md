@@ -57,13 +57,18 @@ takes the size in sectors of 512 bytes:
 To finish, unmount and run `./raid stop data`. Never kill the server with
 `kill -9` while the file system is mounted. `sh tests/serve.sh` tests all this.
 
+`sh tests/powerloss.sh` checks that files survive a power loss at many points.
+An FFS with a log (`mount -o log`) has a limit of its own in NetBSD 11.1: a plain
+`fsync` of a new small file returns before the file is safe, and a power loss
+soon after can lose it. This does not depend on the array.
+
 ## Structure
 
 | Directory | Contents |
 |---|---|
 | `core/` | The RAID itself. No run-time library, no I/O of its own |
 | `sim/` | Files as disks, simulated power loss, commands |
-| `tests/` | `test_core.adb` tests the tables; `step*.sh` test the program |
+| `tests/` | `test_core.adb` tests the tables; `step*.sh` test the program; `serve.sh` and `powerloss.sh` test it as a disk |
 
 ## Limits
 
@@ -71,6 +76,7 @@ To finish, unmount and run `./raid stop data`. Never kill the server with
 - Writes and background work do not run at the same time. A write can happen
   between two steps, never during one.
 - A power loss while writing to an array that already lost a disk may corrupt
-  other blocks of the stripe being written.
+  other blocks of the stripe being written, even of files saved long before.
+  `DEGRADED=1 sh tests/powerloss.sh 40` shows it.
 - Flushes do not wait for the real disk unless `--sync` is given. The simulated
   power loss does not depend on it.

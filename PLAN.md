@@ -31,10 +31,21 @@ refusal is a temporary guard, not part of the design: the core must stay able to
 shrink online. Once a file system can do it, the order stays the same: the file
 system leaves the end of the volume first, then the array cuts it.
 
+## Power loss with a mounted file system
+Tested with simulated power losses while files were written and disks were
+added, removed, replaced, rebuilt or the array converted: no file reported as
+safe was lost, with and without an FFS log.
+
+Open problem: a RAID 5 that already lost a disk and has no spare can corrupt
+files that were safe, when the power fails during a write to the same stripe
+(1 of 40 simulated power losses). Resync cannot help, because the lost block was
+only in the parity.
+
 ## Next step
-To be agreed. Candidates: test power loss with a mounted file system, use
-virtual disks instead of files, decide how much background work may slow
-applications down (now one step per 32 requests).
+To be agreed: close that gap, for example by saving each stripe in a small
+journal before writing it while the array is degraded. Other candidates: virtual
+disks instead of files, and how much background work may slow applications down
+(now one step per 32 requests).
 
 ## Zone width
 - RAID 5 and 6: computed (disks minus spares) up to a configurable cap, 12 by

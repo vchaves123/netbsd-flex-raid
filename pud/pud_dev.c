@@ -34,6 +34,8 @@ __KERNEL_RCSID(0, "$NetBSD: pud_dev.c,v 1.8 2024/02/04 18:52:36 andvar Exp $");
 #include <sys/param.h>
 #include <sys/buf.h>
 #include <sys/conf.h>
+#include <sys/disklabel.h>
+#include <sys/dkio.h>
 #include <sys/event.h>
 #include <sys/ioccom.h>
 #include <sys/kmem.h>
@@ -61,7 +63,6 @@ doopenclose(dev_t dev, int flags, int fmt, int class, int type)
 	return pud_request(dev, &pc_oc, sizeof(pc_oc), class, type);
 }
 
-#include <sys/disklabel.h>
 static int
 doioctl(dev_t dev, u_long cmd, void *data, int flag, int class, int type)
 {
@@ -81,7 +82,8 @@ doioctl(dev_t dev, u_long cmd, void *data, int flag, int class, int type)
 	error = pud_request(dev, pc_ioctl, allocsize, class, type);
 	if (error)
 		goto out;
-	if (cmd & IOC_OUT)
+	/* DIOCGPARTINFO returns data, but is not marked as such. */
+	if ((cmd & IOC_OUT) || cmd == DIOCGPARTINFO)
 		memcpy(data, pc_ioctl->pm_data, dlen);
 
  out:

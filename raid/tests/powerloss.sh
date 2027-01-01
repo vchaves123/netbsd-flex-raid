@@ -1,0 +1,166 @@
+# Power loss with an FFS mounted on the array. Run as root from raid/, with
+# the corrected pud module loaded:
+#	sh tests/powerloss.sh [cuts per scenario]
+# LOGS=no or LOGS=yes tests only an FFS without or with a log.
+# The server saves copies of the disks as a power loss would leave them. Each
+# copy is then used as an array of its own: everything that the file system
+# had reported as safe must be there. The running kernel sees no error.
+PATH=/sbin:/usr/sbin:$PATH
+here=$(pwd)
+LIMIT=${1:-12}
+. "$here/tests/lib.sh"
+M=$WORK/mnt
+mkdir "$M"
+server=
+writer=
+cleanup() {
+	cd /
+	[ -n "$writer" ] && kill "$writer" 2>/dev/null && wait "$writer"
+	umount "$M" 2>/dev/null
+	if mount | grep -q "$M"; then
+		echo "still mounted: $M; leaving the server running"
+		return
+	fi
+	[ -n "$server" ] && kill "$server" 2>/dev/null && wait "$server"
+	rm -rf "$WORK"
+}
+trap cleanup EXIT
+cc -Wall -Werror -O2 -o "$WORK/durable" "$here/tests/durable.c" || exit 1
+
+serve() {
+	"$RAID" serve data "$@" > log 2>&1 &
+	server=$!
+	for try in $(seq 1 100); do
+		grep -q Serving log && return
+		kill -0 $server 2>/dev/null || break
+		sleep 0.1
+	done
+	echo "the server did not start: $(cat log)"
+	exit 1
+}
+stop() {
+	ok stop data
+	wait "$server"
+	server=
+}
+run() {
+	what=$1
+	shift
+	CHECKS=$((CHECKS + 1))
+	timeout 120 "$@" > out 2>&1 || {
+		fail "$what: $(tail -5 out)"
+		return 1
+	}
+}
+# check_cut: the disks in the current directory, after a power loss
+check_cut() {
+	serve
+	good=yes
+	run "$1: fsck" fsck_ffs -f -y /dev/rflex-data || good=no
+	if [ "$LOG" = yes ]; then
+		CHECKS=$((CHECKS + 1))
+		grep -q "UNEXPECTED\|MISSING\|BAD \|DUP" out && {
+			fail "$1: fsck: $(head -20 out)"
+			good=no
+		}
+	fi
+	run "$1: second fsck" fsck_ffs -f -n /dev/rflex-data || good=no
+	# a broken file system could crash the kernel
+	if [ $good = yes ] && run "$1: mount" mount -r -t ffs \
+	    /dev/flex-data "$M"; then
+		run "$1: files" "$WORK/durable" check "$M" note || good=no
+		umount "$M"
+	fi
+	for try in $(seq 1 600); do
+		"$RAID" status data > out 2>&1
+		grep -Eq 'State: +(ok|DEGRADED)' out && break
+		sleep 0.1
+	done
+	stop
+	ok check data --parity
+	has ' 0 bad'
+	[ $good = yes ] || lost=$((lost + 1))
+}
+# scenario NAME COMMAND...: write files, run the raid command meanwhile, and
+# check every power loss
+scenario() {
+	name=$1
+	shift
+	echo "    $name..."
+	OPTIONS=
+	[ "$LOG" = yes ] && OPTIONS="-o log"
+	serve
+	run newfs newfs -O 2 /dev/rflex-data
+	stop
+	mkdir cuts
+	serve --cuts cuts --cut-every "$EVERY"
+	# never write to the directory below when this fails
+	run mount mount -t ffs $OPTIONS /dev/flex-data "$M" || exit 1
+	"$WORK/durable" write "$M" cuts/note > writer.log 2>&1 &
+	writer=$!
+	[ $# -eq 0 ] || ok "$@"
+	for try in $(seq 1 600); do
+		[ -e "cuts/cut$((LIMIT + 1))" ] && break
+		kill -0 $writer 2>/dev/null || break
+		sleep 0.1
+	done
+	kill -0 $writer 2>/dev/null || fail "writer: $(cat writer.log)"
+	kill $writer
+	wait $writer
+	writer=
+	run umount umount "$M"
+	stop
+	top=$(pwd)
+	cuts=0
+	lost=0
+	busy=0
+	while [ $cuts -lt "$LIMIT" ] && [ -e "cuts/cut$((cuts + 1))" ]; do
+		cuts=$((cuts + 1))
+		cd "cuts/cut$cuts" || exit 1
+		if [ ! -e note ]; then
+			cd "$top"
+			continue
+		fi
+		"$RAID" status data > out 2>&1
+		grep -Eq 'State: +(ok|DEGRADED)' out || busy=$((busy + 1))
+		check_cut "$name, cut $cuts"
+		cd "$top" && rm -rf "cuts/cut$cuts"
+	done
+	[ $cuts -gt 3 ] || fail "$name: only $cuts power losses"
+	echo "    $name: $cuts power losses ($busy during a change), $lost bad"
+}
+new() {					# new NAME TYPE
+	start "$1"
+	disks 9 11264			# 11 MiB each
+	ok create data --type "$2" --spares 1 $(names 0 6) --yes
+	ok resize data --size "${3:-12M}" --yes
+}
+
+# DEGRADED=1: only measure a known weakness, a RAID 5 that already lost a disk
+# and has no spare. Losses are expected.
+if [ -n "$DEGRADED" ]; then
+	LOG=yes
+	EVERY=60
+	start degraded
+	disks 6 11264
+	ok create data --type raid5 --spares 0 $(names 0 5) --yes
+	ok resize data --size 12M --yes
+	ok fail data disk2.img --yes
+	scenario "RAID 5 without a disk"
+	exit
+fi
+
+for LOG in ${LOGS:-no yes}; do
+	echo "--- FFS with a log: $LOG"
+	EVERY=300
+	new idle raid5;		scenario "plain use"
+	EVERY=60
+	new add raid5;		scenario "adding disks" add data disk7.img disk8.img --yes
+	new remove raid5;	scenario "removing a disk" remove data disk2.img --yes
+	new replace raid5;	scenario "replacing a disk" replace data disk1.img disk7.img --yes
+	new convert raid5;	scenario "converting" convert data --type raid6 --yes
+	new mirror mirror;	scenario "mirror, removing" remove data disk4.img --yes
+	new fail raid6;		scenario "RAID 6 rebuilding" fail data disk3.img --yes
+done
+echo "$CHECKS checks, $FAILURES failures"
+[ $FAILURES -eq 0 ]
