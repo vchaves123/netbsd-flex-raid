@@ -18,24 +18,31 @@ Keep the core (layout, parity, tables, data movement) separate from I/O.
 - Inject disk failures and interrupted writes.
 
 ## Next step (no code)
-The simulator commands are defined below. Review the whole
-plan and close the gaps before writing code.
+The simulator design is complete and reviewed. Next comes stage 1 (the
+simulator), once the user asks to start coding.
 
 ## Zone width
-Computed (disks minus spares) up to a configurable cap, 12 by default. Beyond
-the cap, width stays fixed and new disks only receive moved pieces.
+- RAID 5 and 6: computed (disks minus spares) up to a configurable cap, 12 by
+  default. Beyond the cap, width stays fixed and new disks only receive moved
+  pieces.
+- Mirror: always 2, one copy on each of two disks, with any number of disks in
+  the array, odd or even. Pairs are mixed across the disks. Usable space is
+  (disks minus spares) / 2. Adding disks only moves pieces.
 
 ## Hot spares
 0 to 3, chosen by the user and distributed. Warn below 1 per 12 disks (rounded
 up); never change the count automatically. Added disks become data unless the
 add command raises the spare count. If every added disk goes to spare, the width
-stays the same and only some pieces move.
+stays the same and only some pieces move. Spares work the same way for all three
+types.
 
 ## Disks and names
 - Every array has a name, used by all commands.
 - The same commands take ordinary files (simulator) or devices (NetBSD). Only
   the I/O layer knows the difference.
 - A disk is recognized by the ID in its header, never by file or device name.
+- The simulator finds an array by reading the headers of the files in the current
+  directory, or in the one given with `--dir`.
 
 ## Creating an array
 `raid create data --type raid6 --spares 1 disk0.img disk1.img ...`
@@ -45,7 +52,10 @@ stays the same and only some pieces move.
 - Refuses, changing nothing: too few disks (2, 3 or 4 by type, plus spares),
   more than 36, a repeated disk, or a disk that belongs to another array, even
   with `--yes`.
-- Reusing a disk from an old array requires `raid wipe` first.
+- When only the spares make the disk count too low, the error says how to fix it:
+  `use --spares 0 or add 1 disk`.
+- Reusing a disk from an old array requires `raid wipe disk3.img` first. Wipe
+  asks for confirmation (`--yes` skips it).
 - The smallest disk sets the size used. The summary reports the unused excess.
 
 ## Adding disks and failures
@@ -59,6 +69,7 @@ stays the same and only some pieces move.
   and the work involved, then asks for confirmation.
 - `--yes` skips the confirmation, for scripts. It does not skip safety checks.
   Without a terminal and without `--yes`, the command fails and changes nothing.
+- Refuses a disk that is too small or belongs to another array.
 - When a disk fails, rebuilding into the spare space starts immediately, with
   no command. If a reorganization is running, it pauses, the rebuild goes first,
   and then it resumes by itself.
@@ -68,7 +79,8 @@ Read-only commands.
 - `raid status data`: type, width, spares, state with progress, capacity, one
   line per disk, and how many more failures the array survives right now.
 - `raid map data`: one column per disk, one row per piece, showing the zone
-  (`Z0`), spare (`sp`) or slack (`sl`) at each place.
+  (`Z0`), spare (`sp`), slack (`sl`), free space (`--`) or failed disk (`XX`) at
+  each place.
 - `raid map data --zone 0`: one row per stripe, showing numbered data, P and Q
   blocks (`D0`, `P0`, `Q0`), and `--` for a disk the zone does not use.
 - `--disks 0-11` limits the map to some disks. Each row stays on one line.
@@ -84,6 +96,24 @@ Read-only commands.
 - Refuses a disk that is too small or belongs to another array.
 - Simulator only: `--steps N` stops the work after N pieces, to inspect it or
   inject another failure. `raid resume data` continues.
+
+- While a disk is failed, add, remove, convert and set are refused until replace
+  restores it. A reorganization already running still resumes after the rebuild.
+
+## Changing settings
+`raid set data --spares 2` changes the spare count without adding disks;
+`--max-width` works the same way. It shows a summary, asks for confirmation
+(`--yes` skips it) and refuses if the volume does not fit in the result.
+
+## Volume size
+- If the volume uses the whole capacity, it grows by itself when an operation
+  that adds capacity finishes. Growing the file system is up to the user.
+- If the user chose a smaller size with `raid resize`, that size is kept.
+
+## Writing data (simulator only)
+`raid write data --offset 0 --length 10M` writes blocks tagged with their own
+logical address. `raid write data --all` fills the volume. `raid check` uses the
+tags to verify placement.
 
 ## Slack
 - 2 pieces per disk by default, set with `--slack` at creation.
