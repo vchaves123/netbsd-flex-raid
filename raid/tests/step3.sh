@@ -1,16 +1,4 @@
 # fail, replace, resume and --steps
-# intact: all written data is there, readable and protected
-intact() {
-	ok check data
-	has '^Blocks: +[0-9]+ written, 0 empty, 0 wrong, 0 lost'
-	has '^Parity: +[0-9]+ stripes ok, 0 bad'
-}
-# kill_disk N: destroy the contents of a disk, to prove nobody reads it
-kill_disk() {
-	yes "broken disk" | dd of="disk$1.img" bs=65536 count=20 \
-	    conv=notrunc 2>/dev/null
-}
-
 start "documented failure"
 disks 9 10240
 ok create data --type raid6 --spares 1 --slack 1 --piece 1M $(names 0 7) --yes
@@ -56,10 +44,7 @@ for shape in "mirror 4 1 0" "mirror 7 2 0" "raid5 5 1 3" "raid5 9 2 6" \
 	intact
 	ok status data
 	has 'State: +ok'
-	# balanced again: every disk holds the same, give or take one piece
-	CHECKS=$((CHECKS + 1))
-	awk 'NF == 4 && $2 == "ok" { if (!n++ || $3 < lo) lo = $3; if ($3 > hi) hi = $3 }
-	    END { exit !(hi - lo <= 1) }' out || { fail "unbalanced"; cat out; }
+	balanced
 done
 
 start "sequence of failures with spares"

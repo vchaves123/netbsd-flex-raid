@@ -19,6 +19,11 @@ package Commands is
      & "  fail NAME DISK" & NL
      & "  replace NAME OLD-DISK NEW-DISK [--yes]" & NL
      & "  resume NAME" & NL
+     & "  add NAME [--spares N] [--yes] DISK..." & NL
+     & "  remove NAME [--yes] DISK..." & NL
+     & "  convert NAME --type mirror|raid5|raid6 [--yes]" & NL
+     & "  set NAME [--spares N] [--max-width N] [--yes]" & NL
+     & "  resize NAME --size SIZE [--yes]" & NL
      & "  wipe DISK [--yes]" & NL
      & "DISK is a file in DIRECTORY, or a disk number shown by status." & NL
      & "Commands that move data also take --steps N, to stop early.";

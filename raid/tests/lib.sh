@@ -67,3 +67,24 @@ has() {
 	CHECKS=$((CHECKS + 1))
 	grep -Eq -- "$1" out || { fail "no '$1' in:"; cat out; }
 }
+
+# intact: all written data is there, readable and protected
+intact() {
+	ok check data
+	has '^Blocks: +[0-9]+ written, 0 empty, 0 wrong, 0 lost'
+	has '^Parity: +[0-9]+ stripes ok, 0 bad'
+}
+# kill_disk N: destroy the contents of a disk, to prove nobody reads it
+kill_disk() {
+	yes "broken disk" | dd of="disk$1.img" bs=65536 count=20 \
+	    conv=notrunc 2>/dev/null
+}
+
+# balanced: every working disk holds the same, give or take one piece
+balanced() {
+	CHECKS=$((CHECKS + 1))
+	"$RAID" status data > out
+	awk 'NF == 4 && $2 == "ok" { if (!n++ || $3 < lo) lo = $3
+	    if ($3 > hi) hi = $3 }
+	    END { exit !(hi - lo <= 1) }' out || { fail "unbalanced"; cat out; }
+}

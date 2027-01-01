@@ -62,9 +62,7 @@ package body Commands is
 
    procedure Check_Spares (Spares, Disks : Natural) is
    begin
-      if Spares > 3 then
-         raise Refused with "at most 3 spares";
-      elsif Spares < Raid.Layout.Recommended_Spares (Disks) then
+      if Spares < Raid.Layout.Recommended_Spares (Disks) then
          Line ("Warning", "fewer spares than the recommended 1 per 12 disks");
       end if;
    end Check_Spares;
@@ -73,7 +71,9 @@ package body Commands is
    procedure Check_Shape (Kind : Raid_Kind; Disks, Spares, Cap : Natural) is
       Least : constant Positive := Raid.Layout.Min_Width (Kind);
    begin
-      if Disks > Max_Disks then
+      if Spares > 3 then
+         raise Refused with "at most 3 spares";
+      elsif Disks > Max_Disks then
          raise Refused with "at most" & Max_Disks'Image & " disks";
       elsif Disks < Least then
          raise Refused with Kind_Image (Kind) & " needs at least "
@@ -125,9 +125,7 @@ package body Commands is
       Spares := Number ("--spares", Raid.Layout.Recommended_Spares (Disks));
       Cap := Number ("--max-width", 12);
       Piece := Size ("--piece", 2 ** 20);
-      if Spares > 3 then
-         raise Refused with "at most 3 spares";
-      elsif Arg (1)'Length not in 1 .. 32 then
+      if Arg (1)'Length not in 1 .. 32 then
          raise Refused with "the array name must have 1 to 32 characters";
       elsif Piece not in Block_Bytes .. 2 ** 30
         or else Piece mod Block_Bytes /= 0
@@ -592,6 +590,228 @@ package body Commands is
       Do_Work;
    end Resume;
 
+   function Capacity_Now return Natural is
+     (Raid.Layout.Capacity
+        (S.Current.Kind, Disk_Count (S), S.Current.Spares,
+         S.Pieces - S.Slack, S.Current.Width));
+
+   --  Conditions to start any change of shape.
+   procedure Check_Ready is
+   begin
+      if Any_Dead (S) then
+         raise Refused with "the array has lost data";
+      elsif Failed_Count (S) > 0 then
+         raise Refused with "a disk has failed; replace it first";
+      elsif S.Reorganizing or else S.Swap_From /= None or else S.Rebalance
+      then
+         raise Refused with "other work is in progress; run: raid resume "
+           & Arg (1);
+      end if;
+   end Check_Ready;
+
+   --  Move the array to new settings. The disks in S already include the new
+   --  ones and mark those that leave. Old_* describe the array before that.
+   procedure Reorganize
+     (Kind : Raid_Kind; Spares, Cap : Natural;
+      Old_Disks, Old_Capacity : Natural)
+   is
+      Disks  : constant Natural := Disk_Count (S);
+      Old    : constant Settings := S.Current;
+      T      : Settings := (Kind, 2, Spares, Cap, Old.Slices);
+      Room   : Natural;
+      Result : Summary;
+
+      function Change (Before, After : String) return String is
+        (if Before = After then Before else Before & " -> " & After);
+   begin
+      Check_Shape (Kind, Disks, Spares, Cap);
+      T.Width := Raid.Layout.Array_Width (Kind, Disks, Spares, Cap);
+      Room := Raid.Layout.Capacity
+        (Kind, Disks, Spares, S.Pieces - S.Slack, T.Width);
+      if Old.Slices > Room then
+         raise Refused with "the volume has " & Volume_Image (Old.Slices)
+           & " and the result holds " & Volume_Image (Room)
+           & "; shrink the file system, then run: raid resize " & Arg (1)
+           & " --size"
+           & Disk_Offset'Image
+               (Disk_Offset (Room) * Slice_Bytes (S) / 1024) & "K";
+      end if;
+      --  A volume that used all the space keeps using all of it.
+      if Old.Slices = Old_Capacity then
+         T.Slices := Room;
+      end if;
+      S.Target := T;
+      S.Reorganizing := True;
+      S.Steps_Done := 0;
+      Plan (S, Result);
+      if not Result.Feasible then
+         raise Refused with "there is not enough free space to move the data;"
+           & " use a smaller volume or more slack";
+      end if;
+
+      if Kind /= Old.Kind then
+         Line ("Type", Kind_Image (Old.Kind) & " -> " & Kind_Image (Kind));
+      end if;
+      Line ("Disks", Change (Image (Old_Disks), Image (Disks)));
+      Line ("Spares", Change (Image (Old.Spares), Image (Spares))
+            & " (recommended: "
+            & Image (Raid.Layout.Recommended_Spares (Disks)) & ")");
+      Line ("Width", Change (Width_Image (Old.Kind, Old.Width),
+                             Width_Image (Kind, T.Width)));
+      Line ("Capacity", Change (Volume_Image (Old.Slices),
+                                Volume_Image (T.Slices))
+            & (if T.Slices = Old.Slices then "" else " when finished"));
+      Line ("Work",
+            (if Steps (Result) = 0 then "none"
+             elsif Result.Copied >= Old.Slices then "rewrite all data"
+             else "move " & Plural (Result.Moves, "piece") & ", write "
+                  & Plural (Result.Builds, "zone")));
+      Check_Spares (Spares, Disks);
+      if Raid.Layout.Parities (Kind) < Raid.Layout.Parities (Old.Kind) then
+         Line ("Warning", "protection drops from "
+               & Plural (Raid.Layout.Parities (Old.Kind), "failure") & " to "
+               & Image (Raid.Layout.Parities (Kind)));
+      end if;
+      Confirm;
+   end Reorganize;
+
+   procedure Add is
+      Before, Room : Natural;
+      Target       : Any_Slot;
+   begin
+      Parse (Work_Options & "--spares ");
+      if Natural (Arguments.Length) < 2 then
+         raise Usage_Error with "expected an array name and its new disks";
+      end if;
+      Check_Repeated (2);
+      Load (Arg (1), Write => True);
+      Check_Ready;
+      Before := Disk_Count (S);
+      Room := Capacity_Now;
+      if Before + Arguments.Last_Index - 1 > Max_Disks then
+         raise Refused with "at most" & Max_Disks'Image & " disks";
+      end if;
+      for I in 2 .. Arguments.Last_Index loop
+         Check_New_Disk (Arg (I));
+         Target := None;
+         for D in reverse Slot loop
+            if S.Disks (D).State = Unused then
+               Target := D;
+            end if;
+         end loop;
+         S.Disks (Target) := (Working, False, New_Uid);
+         Join (Target, Arg (I));
+      end loop;
+      Reorganize (S.Current.Kind, Number ("--spares", S.Current.Spares),
+                  S.Current.Cap, Before, Room);
+      Do_Work;
+   end Add;
+
+   procedure Remove is
+      Before, Room : Natural;
+      D            : Slot;
+   begin
+      Parse (Work_Options);
+      if Natural (Arguments.Length) < 2 then
+         raise Usage_Error with "expected an array name and the disks to "
+           & "remove";
+      end if;
+      Load (Arg (1), Write => True);
+      Check_Ready;
+      Before := Disk_Count (S);
+      Room := Capacity_Now;
+      for I in 2 .. Arguments.Last_Index loop
+         D := Find_Disk (Arg (I));
+         if S.Disks (D).Leaving then
+            raise Refused with Arg (I) & " is repeated";
+         end if;
+         S.Disks (D).Leaving := True;
+      end loop;
+      Reorganize (S.Current.Kind, S.Current.Spares, S.Current.Cap, Before,
+                  Room);
+      Do_Work;
+   end Remove;
+
+   procedure Convert is
+   begin
+      Parse (Work_Options & "--type ");
+      Expect (1, "an array name");
+      if not Has ("--type") then
+         raise Usage_Error with "--type is required: mirror, raid5 or raid6";
+      end if;
+      Load (Arg (1), Write => True);
+      Check_Ready;
+      if Options.Kind ("--type") = S.Current.Kind then
+         raise Refused with "the array is already "
+           & Kind_Image (S.Current.Kind);
+      end if;
+      Reorganize (Options.Kind ("--type"), S.Current.Spares, S.Current.Cap,
+                  Disk_Count (S), Capacity_Now);
+      Do_Work;
+   end Convert;
+
+   procedure Set is
+   begin
+      Parse (Work_Options & "--spares --max-width ");
+      Expect (1, "an array name");
+      if not Has ("--spares") and then not Has ("--max-width") then
+         raise Usage_Error with "use --spares or --max-width";
+      end if;
+      Load (Arg (1), Write => True);
+      Check_Ready;
+      Reorganize
+        (S.Current.Kind, Number ("--spares", S.Current.Spares),
+         Number ("--max-width", S.Current.Cap), Disk_Count (S), Capacity_Now);
+      Do_Work;
+   end Set;
+
+   procedure Resize is
+      Slices : Disk_Offset;
+      Result : Summary;
+   begin
+      Parse (Work_Options & "--size ");
+      Expect (1, "an array name");
+      if not Has ("--size") then
+         raise Usage_Error with "--size is required";
+      end if;
+      Load (Arg (1), Write => True);
+      Check_Ready;
+      --  Round up, so that a file system of this size always fits.
+      Slices := (Size ("--size", 0) + Slice_Bytes (S) - 1) / Slice_Bytes (S);
+      if Slices = 0 then
+         raise Refused with "the size must be greater than zero";
+      elsif Slices > Disk_Offset (Capacity_Now) then
+         raise Refused with "the array holds at most "
+           & Volume_Image (Capacity_Now);
+      elsif Slices = Disk_Offset (S.Current.Slices) then
+         Put_Line ("The volume already has this size.");
+         return;
+      end if;
+      Line ("Volume", Volume_Image (S.Current.Slices) & " -> "
+            & Volume_Image (Natural (Slices)));
+      if Slices < Disk_Offset (S.Current.Slices) then
+         Line ("Warning", "shrink the file system first; everything beyond "
+               & "the new size will be lost");
+         Confirm;
+         for I in Natural (Slices) .. S.Current.Slices - 1 loop
+            Drop_Slice (S, I);
+         end loop;
+         S.Current.Slices := Natural (Slices);
+         S.Target := S.Current;
+      else
+         S.Target := S.Current;
+         S.Target.Slices := Natural (Slices);
+         S.Reorganizing := True;
+         S.Steps_Done := 0;
+         Plan (S, Result);
+         if not Result.Feasible then
+            raise Refused with "there is not enough free space";
+         end if;
+         Confirm;
+      end if;
+      Do_Work;
+   end Resize;
+
    procedure Run (Name : String) is
    begin
       if Name = "create" then
@@ -610,6 +830,16 @@ package body Commands is
          Replace;
       elsif Name = "resume" then
          Resume;
+      elsif Name = "add" then
+         Add;
+      elsif Name = "remove" then
+         Remove;
+      elsif Name = "convert" then
+         Convert;
+      elsif Name = "set" then
+         Set;
+      elsif Name = "resize" then
+         Resize;
       elsif Name = "wipe" then
          Wipe;
       else
