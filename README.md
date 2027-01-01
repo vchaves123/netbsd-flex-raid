@@ -7,7 +7,9 @@ written in Ada on top of a thin C layer.
 **Status:** architecture discussion. The RAID described above is not implemented.
 This is a learning project and is not affiliated with the NetBSD Foundation.
 
-See [PLAN.md](PLAN.md) for the agreed plan.
+See [PLAN.md](PLAN.md) for the agreed plan and the
+[architecture slides](docs/flexible-raid-architecture.pptx) for the design under
+discussion.
 
 ## Contents
 

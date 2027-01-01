@@ -4,3 +4,4 @@ obj/
 *.ali
 *.kmod
 *.pptx
+!docs/*.pptx

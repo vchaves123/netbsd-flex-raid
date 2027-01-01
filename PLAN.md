@@ -1,7 +1,7 @@
 # Flexible RAID for NetBSD: agreed plan
 
 Status (2027-01-01): architecture discussion only. Do not code until asked.
-Design reference: a slide deck (in Portuguese, not part of this repository).
+Design reference: [architecture slides](docs/flexible-raid-architecture.pptx).
 
 ## Stages
 1. Simulate with ordinary files as disks, in a normal program.
