@@ -56,8 +56,8 @@ package Raid.Volume is
      with Pre => Data'First = 0;
 
    --  Finish the writes that a power loss interrupted, with the journal.
-   --  Zones that it does not cover keep their marks. When Changed, the
-   --  tables must be committed.
+   --  Zones that it does not cover become stale, and background work makes them
+   --  right. When Changed, the tables must be committed.
    procedure Recover
      (S : in out Tables.State; Changed : out Boolean; Ok : in out Boolean);
 

@@ -8,7 +8,8 @@ package Show is
    function Width_Image (Kind : Raid_Kind; Width : Zone_Width) return String;
    function Slice_Bytes (S : Raid.Tables.State) return Disk_Offset;
 
-   procedure Status (S : Raid.Tables.State);
+   --  Attached: In_Module loaded it.
+   procedure Status (S : Raid.Tables.State; Attached : Boolean := False);
    procedure Map (S : Raid.Tables.State; First, Last : Slot);
    procedure Zone_Map
      (S : Raid.Tables.State; Id : Natural; First, Last : Slot);

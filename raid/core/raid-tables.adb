@@ -9,6 +9,7 @@ package body Raid.Tables is
       Z.In_Use := False;
       Z.Dirty := False;
       Z.Blank := False;
+      Z.Stale := False;
       Z.Kind := Mirror;
       Z.Width := 2;
       for C in Column loop
@@ -51,6 +52,9 @@ package body Raid.Tables is
       S.Swap_From := None;
       S.Swap_To := None;
       S.Steps_Done := 0;
+      S.Job :=
+        (Active => False, Kind => Resync_Job, Zone => 0, Col => 0, To => 0,
+         Piece  => 0, Slices => (others => None), Saved => 0, Copied => 0);
       for D in Slot loop
          S.Disks (D) := (Unused, False, 0);
       end loop;
@@ -248,6 +252,7 @@ package body Raid.Tables is
       Z.In_Use := True;
       Z.Dirty := False;
       Z.Blank := True;
+      Z.Stale := False;
       Z.Kind := Kind;
       Z.Width := Width;
       Z.Members := Members;
@@ -274,6 +279,17 @@ package body Raid.Tables is
       end if;
    end Release;
 
+   procedure Drop_Zone (S : in out State; Id : Zone_Id) is
+   begin
+      if S.Job.Active and then S.Job.Zone = Id then
+         S.Job.Active := False;
+      end if;
+      for C in 0 .. S.Zones (Id).Width - 1 loop
+         Release (S, Id, C);
+      end loop;
+      Clear_Zone (S.Zones (Id));
+   end Drop_Zone;
+
    procedure Drop_Slice (S : in out State; Id : Slice_Id) is
       Where : constant Any_Zone := S.Slice_Zone (Id);
    begin
@@ -288,12 +304,16 @@ package body Raid.Tables is
       end loop;
       --  A zone that holds nothing gives its space back.
       if Slice_Total (S.Zones (Where)) = 0 then
-         for C in 0 .. S.Zones (Where).Width - 1 loop
-            Release (S, Where, C);
-         end loop;
-         Clear_Zone (S.Zones (Where));
+         Drop_Zone (S, Where);
       end if;
    end Drop_Slice;
+
+   procedure Assign_Slice
+     (S : in out State; Id : Zone_Id; Col : Column; Slice : Slice_Id) is
+   begin
+      S.Zones (Id).Slices (Col) := Slice;
+      S.Slice_Zone (Slice) := Id;
+   end Assign_Slice;
 
    procedure Place
      (S : in out State; Id : Zone_Id; Col : Column; To : Slot;
@@ -342,7 +362,21 @@ package body Raid.Tables is
          end loop;
       end Lose_Pieces;
 
+      J : Job_Record renames S.Job;
    begin
+      if Copying (S, J.Zone) and then D = J.To then
+         --  Part of the piece was in use only there.
+         if J.Kind = Move_Job and then J.Saved > 0 then
+            Release (S, J.Zone, J.Col);
+            S.Zones (J.Zone).Members (J.Col).Lost := True;
+         end if;
+         J.Active := False;
+      elsif Copying (S, J.Zone)
+        and then S.Zones (J.Zone).Members (J.Col).Disk = D
+      then
+         --  The rest comes from the other disks.
+         J.Kind := Rebuild_Job;
+      end if;
       if D = S.Swap_To then
          --  The new disk failed: keep the old one.
          Lose_Pieces (D, S.Swap_From);
@@ -376,6 +410,9 @@ package body Raid.Tables is
             end loop;
          end if;
       end loop;
+      if Copying (S, S.Job.Zone) and then S.Job.To = To then
+         S.Job.To := From;
+      end if;
       S.Swap_From := None;
       S.Swap_To := None;
       Derive (S, Valid);

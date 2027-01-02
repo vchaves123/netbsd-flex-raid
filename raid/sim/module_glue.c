@@ -17,6 +17,10 @@
 
 int	module_attach(const char *, int, char *, int);
 int	module_detach(const char *, char *, int);
+int	module_status(const char *, struct flex_status *);
+int	module_fail(const char *, int);
+int	module_replace(const char *, int, const char *, uint64_t);
+int	module_rate(const char *, uint64_t, uint64_t);
 
 /* Keep a node left by an earlier run. Never touch anything else. */
 static bool
@@ -44,6 +48,98 @@ open_control(char *message, int size)
 		snprintf(message, size, "cannot reach the kernel module: %s%s",
 		    strerror(errno), errno == ENXIO ? " (is it loaded?)" : "");
 	return fd;
+}
+
+/* One request about an attached array. Returns an errno value. */
+static int
+request(unsigned long cmd, void *data)
+{
+	int fd, error;
+
+	if ((fd = open("/dev/flexraid", O_RDWR)) == -1)
+		return errno;
+	error = ioctl(fd, cmd, data) == -1 ? errno : 0;
+	close(fd);
+	return error;
+}
+
+/* Returns 0 when the module has an array with this name. */
+int
+module_status(const char *name, struct flex_status *fs)
+{
+	int error = request(FLEXIOC_STATUS, fs);
+
+	if (error == 0 && strcmp(fs->fs_name, name) != 0)
+		error = ESRCH;
+	return error;
+}
+
+int
+module_fail(const char *name, int disk)
+{
+	struct flex_fail ff;
+
+	memset(&ff, 0, sizeof(ff));
+	strlcpy(ff.ff_name, name, sizeof(ff.ff_name));
+	ff.ff_disk = disk;
+	return request(FLEXIOC_FAIL, &ff);
+}
+
+/* Path: as /dev/sd1. */
+int
+module_replace(const char *name, int old, const char *path, uint64_t uid)
+{
+	struct flex_replace fr;
+	char raw[PATH_MAX];
+	int fd;
+
+	memset(&fr, 0, sizeof(fr));
+	strlcpy(fr.fr_name, name, sizeof(fr.fr_name));
+	if ((fd = opendisk(path, O_RDONLY, raw, sizeof(raw), 0)) == -1)
+		return errno;
+	close(fd);
+	if (strncmp(raw, "/dev/r", 6) != 0 ||
+	    strlen(raw) > sizeof(fr.fr_disk))
+		return EINVAL;
+	strlcpy(fr.fr_disk, "/dev/", sizeof(fr.fr_disk));
+	strlcat(fr.fr_disk, raw + 6, sizeof(fr.fr_disk));
+	fr.fr_old = old;
+	fr.fr_uid = uid;
+	return request(FLEXIOC_REPLACE, &fr);
+}
+
+int
+module_rate(const char *name, uint64_t least, uint64_t most)
+{
+	struct flex_rate ft;
+
+	memset(&ft, 0, sizeof(ft));
+	strlcpy(ft.ft_name, name, sizeof(ft.ft_name));
+	ft.ft_least = least;
+	ft.ft_most = most;
+	return request(FLEXIOC_RATE, &ft);
+}
+
+/*
+ * The nodes of a disk: a name that programs such as gpt and dkctl know, for
+ * each partition, and one that says which array it is.
+ */
+static bool
+make_nodes(const char *block, const char *raw)
+{
+	char path[32];
+	int i, whole = getrawpartition();
+
+	for (i = 0; i < getmaxpartitions(); i++) {
+		snprintf(path, sizeof(path), "/dev/%s%c", FLEX_UNIT, 'a' + i);
+		if (!make_node(path, S_IFBLK, makedev(FLEX_MAJOR, i)))
+			return false;
+		snprintf(path, sizeof(path), "/dev/r%s%c", FLEX_UNIT, 'a' + i);
+		if (!make_node(path, S_IFCHR, makedev(FLEX_MAJOR, i)))
+			return false;
+	}
+	return make_node(block, S_IFBLK, makedev(FLEX_MAJOR, whole)) &&
+	    make_node(raw, S_IFCHR, makedev(FLEX_MAJOR, whole));
 }
 
 static void
@@ -119,8 +215,7 @@ module_attach(const char *disks, int length, char *message, int size)
 		return 1;
 	}
 	volume_paths(fa.fa_name, block, raw, sizeof(block));
-	if (!make_node(block, S_IFBLK, makedev(FLEX_MAJOR, FLEX_VOLUME)) ||
-	    !make_node(raw, S_IFCHR, makedev(FLEX_MAJOR, FLEX_VOLUME))) {
+	if (!make_nodes(block, raw)) {
 		snprintf(message, size, "attached, but cannot create %s: %s",
 		    block, strerror(errno));
 		return 1;

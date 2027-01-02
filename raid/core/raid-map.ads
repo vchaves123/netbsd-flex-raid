@@ -46,9 +46,10 @@ package Raid.Map is
      (S : Tables.State; Id : Zone_Id; Stripe : Natural;
       Written : out Boolean; Ok : in out Boolean);
 
-   --  The first written stripe at or after From, or Piece_Blocks.
+   --  The first written stripe from From to Limit - 1, or Limit.
    procedure Next_Written
-     (S : Tables.State; Id : Zone_Id; From : Natural; Stripe : out Natural;
+     (S : Tables.State; Id : Zone_Id; From, Limit : Natural;
+      Stripe : out Natural;
       Ok : in out Boolean);
 
    --  The stripe was written, maybe only to the caches of the disks. No

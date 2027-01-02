@@ -37,4 +37,17 @@ package Raid.IO is
    --  Return only when everything written so far would survive a power loss.
    procedure Flush (Ok : in out Boolean);
 
+   --  What went wrong since the last call, one disk at a time. Disk is None
+   --  when there is nothing more. Offset is that of the request.
+   procedure Take_Failure
+     (Disk : out Any_Slot; Offset : out Disk_Offset; Writing : out Boolean);
+
+   --  The array does not use the disk any more. Erase: remove its metadata, in
+   --  Erase_Retired, when the tables without it are safe.
+   procedure Retire (Disk : Slot; Erase : Boolean);
+   procedure Erase_Retired;
+
+   --  A disk gets the number of one that was retired.
+   procedure Rename (From, To : Slot);
+
 end Raid.IO;

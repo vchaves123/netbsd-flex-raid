@@ -127,33 +127,25 @@ package body Server is
       Ok         : Boolean;
       Changed    : Boolean;
       A          : Action;
+      Finished   : Boolean;
       Error      : int;
 
       procedure Background_Step is
       begin
          Requests := 0;
-         Raid.Volume.Clear_Marks (S, Changed);
-         Next (S, A);
+         Work.Step (A, Finished);
          if A.Kind in Nothing | Blocked then
             Work_Left := False;
+            Raid.Volume.Clear_Marks (S, Changed);
             if Changed then
                Commit (S, Ok);
             end if;
-         else
-            Raid.Volume.Forget;
-            Work.Perform (A);
+         elsif Finished then
             Update_Size;
          end if;
       end Background_Step;
 
    begin
-      --  Parity left in doubt by a power loss comes first.
-      loop
-         Next (S, A);
-         exit when A.Kind /= Resync;
-         Work.Perform (A);
-      end loop;
-
       Raid.Volume.Start;
       Update_Size;
       Error := Glue_Start

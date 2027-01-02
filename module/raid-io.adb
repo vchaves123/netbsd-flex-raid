@@ -93,4 +93,39 @@ package body Raid.IO is
       end if;
    end Flush;
 
+   procedure C_Take_Failure
+     (Disk : out int; Offset : out Disk_Offset; Writing : out int)
+     with Import, Convention => C, External_Name => "flex_take_failure";
+   procedure C_Retire (Disk, Erase : int)
+     with Import, Convention => C, External_Name => "flex_retire";
+   procedure C_Erase_Retired
+     with Import, Convention => C, External_Name => "flex_erase_retired";
+   procedure C_Rename (From, To : int)
+     with Import, Convention => C, External_Name => "flex_rename";
+
+   procedure Take_Failure
+     (Disk : out Any_Slot; Offset : out Disk_Offset; Writing : out Boolean)
+   is
+      Number, Kind : int;
+   begin
+      C_Take_Failure (Number, Offset, Kind);
+      Disk := Any_Slot (Number);
+      Writing := Kind /= 0;
+   end Take_Failure;
+
+   procedure Retire (Disk : Slot; Erase : Boolean) is
+   begin
+      C_Retire (int (Disk), Boolean'Pos (Erase));
+   end Retire;
+
+   procedure Erase_Retired is
+   begin
+      C_Erase_Retired;
+   end Erase_Retired;
+
+   procedure Rename (From, To : Slot) is
+   begin
+      C_Rename (int (From), int (To));
+   end Rename;
+
 end Raid.IO;

@@ -384,15 +384,20 @@ package body Store is
       return Found;
    end Has_Metadata;
 
+   procedure Check_Same_Sort (Path : String) is
+   begin
+      if Is_Device (Path) /= On_Devices then
+         raise Refused with "an array cannot mix files and whole disks";
+      end if;
+   end Check_Same_Sort;
+
    procedure Check_Unclaimed (Path : String) is
       Item  : Disk_Files.File;
       Parts : Natural;
       Free  : Boolean;
       Blank : Boolean;
    begin
-      if Is_Device (Path) /= On_Devices then
-         raise Refused with "an array cannot mix files and whole disks";
-      end if;
+      Check_Same_Sort (Path);
       if Has_Metadata (Path) then
          raise Refused with Path & " belongs to array " & Name_Of (Scratch)
            & "; run: raid wipe " & Path;

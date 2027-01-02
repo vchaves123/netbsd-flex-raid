@@ -103,9 +103,8 @@ The same core runs in the kernel: see [`module/`](../module/README.md).
 ## Limits
 
 - Up to 36 disks and 512 pieces per disk, of up to 2 TiB each.
-- Writes and background work do not run at the same time. A write can happen
-  between two steps, never during one. On whole disks a step can take minutes,
-  or hours on very large ones.
+- Requests and background work take turns. A step of the work is 1 MiB on each
+  disk.
 - Without a journal, which files only have with `create --journal 2M`, a power
   loss while writing to an array that already lost a disk may corrupt
   other blocks of the stripe being written, even of files saved long before.

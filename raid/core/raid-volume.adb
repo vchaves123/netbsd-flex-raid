@@ -64,10 +64,11 @@ package body Raid.Volume is
       if Offset < Size (S) then
          Slice := Slice_Id (Block / Disk_Offset (S.Piece_Blocks));
          Number := Natural (Block mod Disk_Offset (S.Piece_Blocks));
-         if S.Slice_Zone (Slice) /= None
-           and then not Dead (S.Zones (S.Slice_Zone (Slice)))
-         then
+         if S.Slice_Zone (Slice) /= None then
             Where := Locate (S, Slice, Number);
+            if Dead (S.Zones (Where.Zone)) then
+               Where.Zone := None;
+            end if;
          end if;
       end if;
    end Find;
@@ -105,6 +106,7 @@ package body Raid.Volume is
          else
             if Single_Slice /= Slice or else Single_Number /= Number then
                Single_Slice := None;
+               Make_Right (S, Where.Zone, Where.Stripe, Ok);
                Read_Logical (S, Slice, Number, Area.Single, Ok);
                if not Ok then
                   return;
@@ -148,10 +150,14 @@ package body Raid.Volume is
       C      : Journal.Change renames Changes (N);
       Z      : Zone renames S.Zones (C.Zone);
       Count  : constant Positive := Layout.Data_Columns (Z.Kind, Z.Width);
-      P_Lost : constant Boolean := Z.Members
+
+      function At_Column (Col : Column) return Member is
+        (Member_At (S, C.Zone, Col, C.Stripe));
+
+      P_Lost : constant Boolean := At_Column
         (Layout.P_Column (Z.Kind, Z.Width, C.Stripe)).Lost;
       Q_Lost : constant Boolean := Z.Kind /= Raid6
-        or else Z.Members (Layout.Q_Column (Z.Width, C.Stripe)).Lost;
+        or else At_Column (Layout.Q_Column (Z.Width, C.Stripe)).Lost;
 
       function Member_Of (I : Column) return Column is
         (Layout.Data_Column (Z.Kind, Z.Width, C.Stripe, I));
@@ -159,8 +165,8 @@ package body Raid.Volume is
       procedure Get (Col : Column; Item : out Block) is
       begin
          IO.Start_Read
-           (Z.Members (Col).Disk,
-            Block_Offset (S, Z.Members (Col), C.Stripe), Item, Ok);
+           (At_Column (Col).Disk,
+            Block_Offset (S, At_Column (Col), C.Stripe), Item, Ok);
       end Get;
 
       procedure Keep (Item : Block; Number : out Natural) is
@@ -225,13 +231,13 @@ package body Raid.Volume is
          if not Known (I) then
             if C.Touched (I) then
                Update_Reads := Update_Reads + 1;
-               if Z.Members (Member_Of (I)).Lost then
+               if At_Column (Member_Of (I)).Lost then
                   Can_Update := False;
                end if;
             end if;
             if not Covered (I) then
                Compute_Reads := Compute_Reads + 1;
-               if Z.Members (Member_Of (I)).Lost then
+               if At_Column (Member_Of (I)).Lost then
                   Can_Compute := False;
                end if;
             end if;
@@ -325,7 +331,7 @@ package body Raid.Volume is
       Z : Zone renames S.Zones (C.Zone);
 
       procedure Put (Col : Column; Item : Block) is
-         M     : Member renames Z.Members (Col);
+         M     : constant Member := Member_At (S, C.Zone, Col, C.Stripe);
          Bytes : Block_As_Bytes with Import, Address => Item'Address;
       begin
          if not M.Lost then
@@ -351,7 +357,8 @@ package body Raid.Volume is
 
    --  Split a request into parts, and group them by stripe.
    procedure Split
-     (S : State; List : Request_List; Number : Natural; Ok : in out Boolean)
+     (S : in out State; List : Request_List; Number : Natural;
+      Ok : in out Boolean)
    is
       First  : Disk_Offset := List (Number).Offset;
       Done   : Natural := 0;
@@ -368,6 +375,7 @@ package body Raid.Volume is
             Ok := False;
             return;
          end if;
+         Touch (S, Slice, Block, Where);
          if Slice = Single_Slice and then Block = Single_Number then
             Single_Slice := None;
          end if;
@@ -430,6 +438,7 @@ package body Raid.Volume is
       end if;
       for N in 0 .. Change_Count - 1 loop
          if Ok then
+            Make_Right (S, Changes (N).Zone, Changes (N).Stripe, Ok);
             Prepare (S, N, List, Ok);
          end if;
       end loop;
@@ -474,22 +483,40 @@ package body Raid.Volume is
    procedure Recover
      (S : in out State; Changed : out Boolean; Ok : in out Boolean) is
    begin
+      Changed := False;
       for Id in 0 .. S.Zone_Limit - 1 loop
-         if S.Zones (Id).In_Use and then S.Zones (Id).Dirty then
+         if S.Zones (Id).In_Use
+           and then (S.Zones (Id).Dirty
+                     or else (S.Job.Active and then S.Job.Zone = Id))
+         then
             Map.Reconcile (S, Id, Ok);
          end if;
+         Changed := Changed or else S.Zones (Id).Dirty;
       end loop;
-      Changed := S.Journaled
-        and then (for some Z of S.Zones => Z.In_Use and then Z.Dirty);
-      if Changed then
-         Journal.Recover (S, Ok);
-         for Id in 0 .. S.Zone_Limit - 1 loop
-            if Ok and then S.Zones (Id).Kind /= Mirror then
-               S.Zones (Id).Dirty := False;
-            end if;
-         end loop;
-         S.Journaled := not Ok;
+      if not Changed or else not Ok then
+         return;
       end if;
+      if S.Journaled then
+         Journal.Recover (S, Ok);
+      end if;
+      if not Ok then
+         return;
+      end if;
+      for Id in 0 .. S.Zone_Limit - 1 loop
+         if S.Zones (Id).Dirty then
+            S.Zones (Id).Dirty := False;
+            if not S.Journaled or else S.Zones (Id).Kind = Mirror then
+               S.Zones (Id).Stale := True;
+               --  Stripes that were right may be wrong again.
+               if S.Job.Active and then S.Job.Kind = Resync_Job
+                 and then S.Job.Zone = Id
+               then
+                  S.Job.Active := False;
+               end if;
+            end if;
+         end if;
+      end loop;
+      S.Journaled := False;
    end Recover;
 
    procedure Clear_Marks (S : in out State; Changed : out Boolean) is

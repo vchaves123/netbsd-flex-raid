@@ -55,11 +55,18 @@ package body Raid.IO is
          Bytes, Ok);
    end Write_Meta;
 
-   procedure Flush (Ok : in out Boolean) is
-      pragma Unreferenced (Ok);
+   procedure Flush (Ok : in out Boolean) renames Ram_Disks.Flush;
+   procedure Take_Failure
+     (Disk : out Any_Slot; Offset : out Disk_Offset; Writing : out Boolean)
+     renames Ram_Disks.Take_Failure;
+   procedure Retire (Disk : Slot; Erase : Boolean) renames Ram_Disks.Retire;
+   procedure Erase_Retired renames Ram_Disks.Erase_Retired;
+
+   procedure Rename (From, To : Slot) is
    begin
-      Ram_Disks.Flush;
-   end Flush;
+      Ram_Disks.Where (To) := Ram_Disks.Where (From);
+      Ram_Disks.Where (From) := None;
+   end Rename;
 
    function Calloc (Count, Size : size_t) return Raid.Memory.Buffers_Access
      with Import, Convention => C, External_Name => "calloc";

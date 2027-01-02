@@ -2,6 +2,7 @@ with Raid.Data;
 with Raid.Layout;
 with Raid.Map;
 with Raid.Memory; use Raid.Memory;
+with Raid.Volume;
 
 package body Raid.Engine is
    use Raid.Tables;
@@ -322,8 +323,31 @@ package body Raid.Engine is
          A.Slices (C) := None;
       end loop;
 
+      if S.Job.Active then
+         A.Kind :=
+           (case S.Job.Kind is
+               when Resync_Job => Resync, when Rebuild_Job => Rebuild,
+               when Move_Job => Move, when Build_Job => Build);
+         A.Zone := S.Job.Zone;
+         A.Col := S.Job.Col;
+         A.To := S.Job.To;
+         A.Piece := S.Job.Piece;
+         A.Slices := S.Job.Slices;
+         if Dead (S.Zones (A.Zone))
+           or else (A.Kind = Build
+                    and then (for some Slice of A.Slices =>
+                                Slice /= None
+                                and then S.Slice_Zone (Slice) /= None
+                                and then Dead
+                                           (S.Zones (S.Slice_Zone (Slice)))))
+         then
+            A.Kind := Blocked;
+         end if;
+         return;
+      end if;
+
       for Id in 0 .. S.Zone_Limit - 1 loop
-         if S.Zones (Id).In_Use and then S.Zones (Id).Dirty then
+         if S.Zones (Id).In_Use and then S.Zones (Id).Stale then
             A.Kind := Resync;
             A.Zone := Id;
             return;
@@ -386,31 +410,76 @@ package body Raid.Engine is
       end if;
    end Next;
 
-   procedure Execute (S : State; A : Action; Ok : in out Boolean) is
+   --  Make room for what the action writes, and let it begin.
+   procedure Begin_Job (S : in out State; A : Action; Ok : in out Boolean) is
    begin
-      --  Apply may take away the disks that bits of the map still have to go to.
+      if A.Kind = Build then
+         Add_Zone (S, A.Zone, S.Target.Kind, S.Target.Width, A.Members,
+                   Slices => (others => None));
+         S.Zones (A.Zone).Blank := False;
+         Map.Clear (S, A.Zone, Ok);
+         if not Ok then
+            Drop_Zone (S, A.Zone);
+         end if;
+      elsif A.Kind in Rebuild | Move then
+         Map.Copy (S, A.Zone, A.To, A.Piece, Ok);
+      end if;
+      if Ok then
+         S.Job :=
+           (Active => True,
+            Kind   => (case Work_Action'(A.Kind) is
+                          when Resync => Resync_Job,
+                          when Rebuild => Rebuild_Job,
+                          when Move => Move_Job, when Build => Build_Job),
+            Zone   => A.Zone, Col => A.Col, To => A.To, Piece => A.Piece,
+            Slices => A.Slices, Saved => 0, Copied => 0);
+      end if;
+   end Begin_Job;
+
+   function Nothing_To_Copy (S : State; A : Action) return Boolean is
+     (if A.Kind = Build then Data.Blank_Slices (S, A.Slices)
+      else S.Zones (A.Zone).Blank);
+
+   procedure Step
+     (S : in out State; Count : Positive; A : out Action;
+      Finished : out Boolean; Ok : in out Boolean) is
+   begin
+      Finished := False;
+      Next (S, A);
+      if A.Kind in Nothing | Blocked then
+         return;
+      end if;
+      Volume.Forget;
+      if A.Kind in Work_Action
+        and then (S.Job.Active or else not Nothing_To_Copy (S, A))
+      then
+         if not S.Job.Active then
+            Begin_Job (S, A, Ok);
+         end if;
+         if Ok then
+            Data.Advance (S, Count, Ok);
+         end if;
+         if not Ok then
+            return;
+         elsif S.Job.Copied < S.Piece_Blocks then
+            if S.Job.Copied - S.Job.Saved >= Save_Every then
+               S.Job.Saved := S.Job.Copied;
+               Data.Commit (S, Ok);
+            end if;
+            return;
+         end if;
+      end if;
+      --  Apply may take away the disks that bits of the map have to go to.
       Map.Save (S, Ok);
-      case A.Kind is
-         when Resync =>
-            Data.Resync_Zone (S, A.Zone, Ok);
-         when Rebuild =>
-            Data.Rebuild_Piece (S, A.Zone, A.Col, A.To, A.Piece, Ok);
-         when Move =>
-            Data.Copy_Piece (S, A.Zone, A.Col, A.To, A.Piece, Ok);
-         when Build =>
-            Data.Build_Zone
-              (S, S.Target.Kind, S.Target.Width, A.Members, A.Slices, Ok);
-         when Nothing | Blocked | End_Swap | Finish =>
-            null;
-      end case;
-   end Execute;
+      Finished := Ok;
+   end Step;
 
    procedure Apply (S : in out State; A : Action) is
       Blank : Boolean;
    begin
       case A.Kind is
          when Resync =>
-            S.Zones (A.Zone).Dirty := False;
+            S.Zones (A.Zone).Stale := False;
          when Rebuild | Move =>
             Place (S, A.Zone, A.Col, A.To, A.Piece);
          when Build =>
@@ -420,9 +489,17 @@ package body Raid.Engine is
                   Drop_Slice (S, A.Slices (C));
                end if;
             end loop;
-            Add_Zone (S, A.Zone, S.Target.Kind, S.Target.Width, A.Members,
-                      A.Slices);
-            S.Zones (A.Zone).Blank := Blank;
+            if S.Job.Active then
+               for C in Column loop
+                  if A.Slices (C) /= None then
+                     Assign_Slice (S, A.Zone, C, A.Slices (C));
+                  end if;
+               end loop;
+            else
+               Add_Zone (S, A.Zone, S.Target.Kind, S.Target.Width, A.Members,
+                         A.Slices);
+               S.Zones (A.Zone).Blank := Blank;
+            end if;
          when End_Swap =>
             Finish_Swap (S);
          when Finish =>
@@ -440,6 +517,9 @@ package body Raid.Engine is
          when Nothing | Blocked =>
             null;
       end case;
+      if A.Kind in Work_Action then
+         S.Job.Active := False;
+      end if;
       if A.Kind in Data_Action then
          S.Steps_Done := S.Steps_Done + 1;
       end if;

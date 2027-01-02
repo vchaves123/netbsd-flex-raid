@@ -1,9 +1,9 @@
 --  Decides and performs background work: rebuild, replacement, and
 --  reorganization after a change of disks or type.
 --
---  The next action depends only on the tables. Each action first writes to
---  free space, then changes the tables in one commit, so interrupted work
---  continues by asking for the next action again.
+--  The next action depends only on the tables. Large ones are done in steps,
+--  with the array in use, and the tables say how far they are. So interrupted
+--  work continues by asking for the next action again.
 with Raid.Tables;
 
 package Raid.Engine is
@@ -19,6 +19,7 @@ package Raid.Engine is
       Finish);      --  a reorganization or rebalance is complete
 
    subtype Data_Action is Action_Kind range Rebuild .. Build;
+   subtype Work_Action is Action_Kind range Resync .. Build;
 
    type Action is record
       Kind    : Action_Kind;
@@ -33,12 +34,19 @@ package Raid.Engine is
       Slices  : Tables.Slice_List;
    end record;
 
+   --  The action in progress, or else a new one.
    procedure Next (S : Tables.State; A : out Action);
 
-   --  Do the I/O of an action. The tables do not change.
-   procedure Execute (S : Tables.State; A : Action; Ok : in out Boolean);
+   --  Stripes copied before the tables record it.
+   Save_Every : Positive := 1024;
 
-   --  Change the tables. The caller then commits them.
+   --  Do part of the next action: copy at most Count stripes that hold data.
+   --  When Finished, the caller applies the action and commits.
+   procedure Step
+     (S : in out Tables.State; Count : Positive; A : out Action;
+      Finished : out Boolean; Ok : in out Boolean);
+
+   --  Change the tables at the end of an action.
    procedure Apply (S : in out Tables.State; A : Action);
 
    type Summary is record

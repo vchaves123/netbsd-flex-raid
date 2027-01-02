@@ -9,7 +9,7 @@ package body Raid.Map is
    Pending_Count : Natural := 0;
 
    --  Requests to start before waiting for them.
-   Most_Started : constant := 64;
+   Most_Started : constant := 8;
 
    function Offset
      (S : State; Piece : Piece_Id; Number : Natural) return Disk_Offset
@@ -57,6 +57,24 @@ package body Raid.Map is
       IO.Read_Bytes (M.Disk, Offset (S, M.Piece, Number), Bytes, Ok);
    end Get_Sector;
 
+   --  Write to all disks of a zone, and to the piece that is being copied.
+   procedure Start_All
+     (S : State; Id : Zone_Id; Number : Natural; Item : Sector;
+      Ok : in out Boolean)
+   is
+      Z : Zone renames S.Zones (Id);
+   begin
+      for C in 0 .. Z.Width - 1 loop
+         if not Z.Members (C).Lost then
+            Start_Put
+              (S, Z.Members (C).Disk, Z.Members (C).Piece, Number, Item, Ok);
+         end if;
+      end loop;
+      if Copying (S, Id) then
+         Start_Put (S, S.Job.To, S.Job.Piece, Number, Item, Ok);
+      end if;
+   end Start_All;
+
    procedure Save (S : State; Ok : in out Boolean) is
       Started : Natural := 0;
    begin
@@ -71,18 +89,10 @@ package body Raid.Map is
          if Area.Map_Tags (I).Pending
            and then S.Zones (Area.Map_Tags (I).Zone).In_Use
          then
-            declare
-               Z : Zone renames S.Zones (Area.Map_Tags (I).Zone);
-            begin
-               for C in 0 .. Z.Width - 1 loop
-                  if not Z.Members (C).Lost then
-                     Start_Put
-                       (S, Z.Members (C).Disk, Z.Members (C).Piece,
-                        Area.Map_Tags (I).Number, Area.Map_Data (I), Ok);
-                     Started := Started + 1;
-                  end if;
-               end loop;
-            end;
+            Start_All
+              (S, Area.Map_Tags (I).Zone, Area.Map_Tags (I).Number,
+               Area.Map_Data (I), Ok);
+            Started := Started + 1;
             if Started >= Most_Started then
                IO.Wait (Ok);
                Started := 0;
@@ -147,20 +157,19 @@ package body Raid.Map is
    end Get;
 
    procedure Next_Written
-     (S : State; Id : Zone_Id; From : Natural; Stripe : out Natural;
+     (S : State; Id : Zone_Id; From, Limit : Natural; Stripe : out Natural;
       Ok : in out Boolean)
    is
       Place : Natural;
    begin
-      Stripe := (if S.Zones (Id).Blank then S.Piece_Blocks else From);
-      while Stripe < S.Piece_Blocks loop
+      Stripe := (if S.Zones (Id).Blank then Limit else From);
+      while Stripe < Limit loop
          Load (S, Id, Stripe / Sector_Stripes, Place, Ok);
          if not Ok then
-            Stripe := S.Piece_Blocks;
+            Stripe := Limit;
          elsif Area.Map_Data (Place) (Word (Stripe)) / Bit (Stripe) = 0 then
             --  Nothing in the rest of this word.
-            Stripe := Integer'Min
-              (S.Piece_Blocks, (Stripe / 64 + 1) * 64);
+            Stripe := Integer'Min (Limit, (Stripe / 64 + 1) * 64);
          elsif (Area.Map_Data (Place) (Word (Stripe)) and Bit (Stripe)) = 0
          then
             Stripe := Stripe + 1;
@@ -237,9 +246,14 @@ package body Raid.Map is
       for Number in 0 .. Piece_Sectors (S.Piece_Blocks) - 1 loop
          First := True;
          Differ := False;
-         for C in 0 .. Z.Width - 1 loop
-            if not Z.Members (C).Lost then
-               Get_Sector (S, Z.Members (C), Number, Area.Map_Single, Ok);
+         for C in 0 .. Z.Width loop
+            if (if C < Z.Width then not Z.Members (C).Lost
+                else Copying (S, Id))
+            then
+               Get_Sector
+                 (S, (if C < Z.Width then Z.Members (C)
+                      else (S.Job.To, S.Job.Piece, False, None)),
+                  Number, Area.Map_Single, Ok);
                if First then
                   Area.Map_Union := Area.Map_Single;
                   First := False;
@@ -255,12 +269,8 @@ package body Raid.Map is
             end if;
          end loop;
          if Differ and then Ok then
-            for C in 0 .. Z.Width - 1 loop
-               if not Z.Members (C).Lost then
-                  Put (S, Z.Members (C).Disk, Z.Members (C).Piece, Number,
-                       Area.Map_Union, Ok);
-               end if;
-            end loop;
+            Start_All (S, Id, Number, Area.Map_Union, Ok);
+            IO.Wait (Ok);
          end if;
       end loop;
       Forget;

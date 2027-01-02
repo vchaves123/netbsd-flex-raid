@@ -2,6 +2,7 @@ with Ada.Strings.Fixed;     use Ada.Strings.Fixed;
 with Ada.Strings.Unbounded; use Ada.Strings.Unbounded;
 with Ada.Text_IO;           use Ada.Text_IO;
 with Options;               use Options;
+with In_Module;
 with Raid.Engine;
 with Raid.Layout;
 with Store;
@@ -30,7 +31,7 @@ package body Show is
    function Slice_Bytes (S : State) return Disk_Offset is
      (Disk_Offset (S.Piece_Blocks) * Block_Bytes);
 
-   procedure Status (S : State) is
+   procedure Status (S : State; Attached : Boolean := False) is
       Now  : constant Integer := Protection (S);
       Lost : Natural := 0;
       Todo : Raid.Engine.Summary;
@@ -52,12 +53,15 @@ package body Show is
       Line ("Width", Width_Image (S.Current.Kind, S.Current.Width));
       Line ("Spares", Image (S.Current.Spares));
       Line ("State",
-            (if Now < 0 then "FAILED"
+            (if Now < 0 or else (Attached and then In_Module.Is_Broken)
+             then "FAILED"
              elsif Todo.Rebuilds > 0 then "REBUILDING" & Percent
              elsif Lost > 0 then "DEGRADED"
              elsif S.Reorganizing then "REORGANIZING" & Percent
              elsif S.Swap_From /= None or else S.Rebalance then
                 "REPLACING" & Percent
+             elsif (for some Z of S.Zones => Z.In_Use and then Z.Stale) then
+                "CHECKING"
              else "ok"));
       Line ("Protection",
             (if Now < 0 then "data was lost"
@@ -68,6 +72,10 @@ package body Show is
       if Store.Serving then
          Line ("Device", "/dev/flex-" & S.Name (1 .. S.Name_Last)
                & (if Store.Device_In_Use then ", in use" else ""));
+      elsif Attached then
+         Line ("Device", "/dev/flex-" & S.Name (1 .. S.Name_Last)
+               & " = flex0"
+               & (if In_Module.Is_Open then ", in use" else ""));
       end if;
       New_Line;
       Put_Line ("DISK  STATE     PIECES  PATH");

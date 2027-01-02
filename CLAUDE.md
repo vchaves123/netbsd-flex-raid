@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project status: read first
 
-netbsd-flex-raid is a study project: a flexible software RAID for NetBSD with kernel code in Ada on top of a thin C layer. The `raid` program in `raid/` works with ordinary files or whole disks and can present the array as a real disk through pud(4). The kernel module in `module/` runs the same core on whole disks; no disk failures or online changes there yet. `PLAN.md` holds the agreed decisions and the next step; where `docs/flexible-raid-architecture.pptx` differs, `PLAN.md` wins. Discuss new design decisions with the user before coding them.
+netbsd-flex-raid is a study project: a flexible software RAID for NetBSD with kernel code in Ada on top of a thin C layer. The `raid` program in `raid/` works with ordinary files or whole disks and can present the array as a real disk through pud(4). The kernel module in `module/` runs the same core on whole disks, with disk failures and replacement while in use; no other online changes there yet. `PLAN.md` holds the agreed decisions and the next step; where `docs/flexible-raid-architecture.pptx` differs, `PLAN.md` wins. Discuss new design decisions with the user before coding them.
 
 `raid5ee/` is an early model that **does not match the design**; do not treat it as the base or the specification.
 
@@ -63,18 +63,21 @@ The `raid5ee/` tests are one program with no option to run a single test. There 
 - **`core/` must pass `make kernel-check`:** no run-time library, no allocation, no large objects on the stack (12 KiB in the kernel) or at package level (they would be in the module file). Large buffers go in `Raid.Memory.Area`, which the caller allocates. It reaches disks only through the `Raid.IO` spec, whose body is supplied by `sim/` or `module/`.
 - **Whole disks:** named like `sd1`, opened by `sim/disk_glue.c`. `Store.Check_Unclaimed` must refuse any disk that has partitions, is in use or is not blank; never weaken it. An array is made of files or of whole disks, never both.
 - **State:** `Raid.Tables.State` is the whole array. Zones are stored in the metadata; `Slice_Zone`, `Owner` and `Load` are derived from them.
-- **Work loop:** `Raid.Engine.Next` picks the next action from the tables alone, `Execute` does its I/O into free space, `Apply` changes the tables, and `Raid.Data.Commit` makes it take effect. Resuming is just calling `Next` again, and `Plan` runs the same loop without I/O to refuse work that could not finish.
+- **Work loop:** `Raid.Engine.Next` picks the next action from the tables alone, `Step` does part of it, `Apply` changes the tables, and `Raid.Data.Commit` makes it take effect. Resuming is just calling `Step` again, and `Plan` runs the same loop without I/O to refuse work that could not finish.
+- **Copies in use:** `State.Job` is the action in progress. Stripes before `Job.Saved` are already at the new place, so never use `Zone.Members` for I/O: ask `Raid.Tables.Member_At` or `Raid.Data.Locate`. Call `Touch` before a write and `Make_Right` before using a stripe.
+- **Service:** `Raid.Service` wraps reads, writes, flushes and work for an array in use, and takes out disks that fail. `Raid.IO` reports failures in `Take_Failure`. It never records in the tables that too many disks failed.
 - **Server:** `sim/server.adb` handles one pud request or one background step at a time; `sim/pud_glue.c` is its C side. Other `raid` commands find it by its socket and run inside it, so they must not assume a fresh process. `serve --cuts` saves copies of the disks as a power loss would leave them, without disturbing the kernel. It must never touch its own device, and must keep running while the device is open.
 - **Crash safety:** `Commit` flushes the data before writing metadata, alternating between two copies per disk. In-place writes mark the zone dirty first. `tests/step5.sh` cuts the power at many points; run it after touching this order.
 - **Written map:** `Raid.Map` has one bit for each stripe. Unwritten stripes read as zeros and hold garbage on the disks, so never read a stripe without asking the map. Bits go to the disks only after a flush: use `Raid.Data.Flush`, not `Raid.IO.Flush`. `Blank` zones have no map yet; `Open_Zone` makes it.
-- **Journal:** `Raid.Journal` holds batches of RAID 5/6 writes; `Raid.Volume.Write_Batch` is the only user. Entries count only for the generation in which they were written, so `Commit` must follow `Recover`. After touching either, run `make journal`; `build/test_journal ARRAYS SEED` tries more. `raid write` does not use the journal and clears `Journaled`.
+- **Journal:** `Raid.Journal` holds batches of RAID 5/6 writes; `Raid.Volume.Write_Batch` is the only user. Entries count only for the generation in which they were written, so `Commit` must follow `Recover`. `make journal` also covers copies, dying disks and bad blocks: run it after touching `Data`, `Engine`, `Service`, `Volume`, `Map` or the journal; `build/test_journal ARRAYS SEED` tries more. `raid write` does not use the journal and clears `Journaled`.
 
 ## Kernel module
 
-- `module/flexraid_glue.c` owns the device, the disks and one thread. The core is not reentrant: it runs while attaching, then only in that thread.
+- `module/flexraid_glue.c` owns the device, the disks and one thread. The core is not reentrant: it runs while attaching, then only in that thread. Other code uses `ask`.
+- The volume is `flex0`, on top of NetBSD's `dksubr.c`. The thread also paces background work: see `may_work`.
 - `Raid.Volume` (core) reads and writes any range of the volume, for the module and for `raid serve`. It keeps the last stripe in memory: call `Forget` after changing zones. Never clear dirty marks after a failed write.
 - `raid attach` passes disk paths by ioctl; `Raid.Assembly` reads the metadata again and trusts nothing else. `enum flex_result` must match its `Outcome`.
-- Name and major number in `devsw_attach` stay bound until a reboot: "flexraid" belongs to `raid serve` (144), "flexvol" to the module (145).
+- Name and major number in `devsw_attach` stay bound until a reboot: "flexraid" belongs to `raid serve` (144), "flex" to the module (146).
 
 ## Target design
 

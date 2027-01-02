@@ -4,6 +4,7 @@ with Ada.Strings.Unbounded;
 with Ada.Text_IO;       use Ada.Text_IO;
 with Interfaces.C;
 with Disk_Files;
+with In_Module;
 with Options;           use Options;
 with Raid;              use Raid;
 with Raid.Data;
@@ -158,6 +159,7 @@ package body Commands is
          Result   : Disk_Offset := (if On_Devices then 2 ** 29 else 2 ** 20);
       begin
          for D in 2 .. Disks + 1 loop
+            Check_Same_Sort (Arg (D));
             Smallest := Disk_Offset'Min (Smallest, Size_Of (Arg (D)));
          end loop;
          while Disks > 0 and then Result < Largest_Piece
@@ -280,8 +282,12 @@ package body Commands is
    begin
       Parse ("");
       Expect (1, "an array name");
-      Load (Arg (1), Write => False);
-      Show.Status (S);
+      if In_Module.Load (Arg (1)) then
+         Show.Status (S, Attached => True);
+      else
+         Load (Arg (1), Write => False);
+         Show.Status (S);
+      end if;
    end Status;
 
    procedure Map is
@@ -305,7 +311,9 @@ package body Commands is
                raise Usage_Error with "--disks takes a range such as 0-11";
          end;
       end if;
-      Load (Arg (1), Write => False);
+      if not In_Module.Load (Arg (1)) then
+         Load (Arg (1), Write => False);
+      end if;
       if Has ("--zone") then
          Show.Zone_Map (S, Number ("--zone", 0), First, Last);
       else
@@ -426,6 +434,11 @@ package body Commands is
       Written, Empty, Wrong, Lost : Disk_Offset := 0;
       Good, Bad : Disk_Offset := 0;
       Stored    : Boolean;
+      Slice     : Any_Slice;
+      Position  : Natural;
+      --  Blocks are in two zones while a new one is written.
+      Building  : Boolean;
+      First     : Natural;
       Ok        : Boolean := True;
       Matches   : Boolean;
       --  Only the write command leaves tags to compare with.
@@ -435,11 +448,14 @@ package body Commands is
       Expect (1, "an array name");
       Load (Arg (1), Write => False);
       Has_Tags := not Has ("--parity") and then not Serving;
+      Building := S.Job.Active and then S.Job.Kind = Build_Job;
       for Id in 0 .. S.Zone_Limit - 1 loop
          if S.Zones (Id).In_Use and then Dead (S.Zones (Id)) then
             Lost := Lost + Disk_Offset (Slice_Total (S.Zones (Id)))
                            * Disk_Offset (S.Piece_Blocks);
-         elsif S.Zones (Id).In_Use and then S.Zones (Id).Blank then
+         elsif S.Zones (Id).In_Use and then S.Zones (Id).Blank
+           and then not Building
+         then
             Good := Good + Disk_Offset (S.Piece_Blocks);
             for Slice of S.Zones (Id).Slices loop
                if Slice /= None and then Slice < S.Current.Slices then
@@ -447,7 +463,11 @@ package body Commands is
                end if;
             end loop;
          elsif S.Zones (Id).In_Use then
-            for Number in 0 .. S.Piece_Blocks - 1 loop
+            First := S.Piece_Blocks;
+            if Building and then S.Job.Zone = Id then
+               First := S.Job.Saved;
+            end if;
+            for Number in 0 .. First - 1 loop
                Raid.Map.Get (S, Id, Number, Stored, Ok);
                if Stored then
                   Raid.Data.Read_Stripe (S, Id, Number, Buffer, Matches, Ok);
@@ -466,13 +486,19 @@ package body Commands is
                      Block : constant Natural :=
                        Number * Raid.Layout.Data_Columns
                          (S.Zones (Id).Kind, S.Zones (Id).Width) + I;
-                     Slice : constant Any_Slice :=
-                       S.Zones (Id).Slices (Block / S.Piece_Blocks);
                      Logical : Disk_Offset;
                   begin
-                     --  Ignore space the volume does not use yet.
+                     Position := Block / S.Piece_Blocks;
+                     Slice :=
+                       (if Building and then S.Job.Zone = Id
+                        then S.Job.Slices (Position)
+                        else S.Zones (Id).Slices (Position));
+                     --  Ignore space the volume does not use yet, and blocks
+                     --  that were copied to another zone.
                      if Has_Tags and then Slice /= None
                        and then Slice < S.Current.Slices
+                       and then Raid.Data.Locate
+                                  (S, Slice, Block mod S.Piece_Blocks).Zone = Id
                      then
                         Logical :=
                           Disk_Offset (Slice) * Disk_Offset (S.Piece_Blocks)
@@ -548,7 +574,7 @@ package body Commands is
          elsif A.Kind = Resync then
             Synced := Synced + 1;
          end if;
-         Work.Perform (A);
+         Work.Perform;
       end loop;
 
       if Synced > 0 then
@@ -585,6 +611,12 @@ package body Commands is
    begin
       Parse (Work_Options);
       Expect (2, "an array name and a disk");
+      if In_Module.Load (Arg (1)) then
+         D := Find_Disk (Arg (2));
+         In_Module.Fail (Arg (1), D);
+         Put_Line ("Disk " & Image (D) & " left the array.");
+         return;
+      end if;
       Load (Arg (1), Write => True);
       D := Find_Disk (Arg (2));
       if S.Disks (D).State = Failed then
@@ -632,11 +664,16 @@ package body Commands is
    procedure Replace is
       Old    : Slot;
       Broken : Boolean;
+      Attached : Boolean;
+      Uid    : constant U64 := New_Uid;
       Result : Summary;
    begin
       Parse (Work_Options);
       Expect (3, "an array name, the old disk and the new disk");
-      Load (Arg (1), Write => True);
+      Attached := In_Module.Load (Arg (1));
+      if not Attached then
+         Load (Arg (1), Write => True);
+      end if;
       Old := Find_Disk (Arg (2));
       Broken := S.Disks (Old).State = Failed;
       Check_New_Disk (Arg (3));
@@ -652,7 +689,7 @@ package body Commands is
            & "resume " & Arg (1);
       end if;
       if Broken then
-         S.Disks (Old) := (Working, False, New_Uid);
+         S.Disks (Old) := (Working, False, Uid);
          S.Rebalance := True;
       else
          for D in Slot loop
@@ -661,7 +698,7 @@ package body Commands is
             end if;
          end loop;
          S.Swap_From := Old;
-         S.Disks (S.Swap_To) := (Working, False, New_Uid);
+         S.Disks (S.Swap_To) := (Working, False, Uid);
       end if;
       if not S.Reorganizing then
          S.Steps_Done := 0;
@@ -673,6 +710,12 @@ package body Commands is
       Line ("Work", "rebuild " & Plural (Result.Rebuilds, "piece")
             & ", copy " & Plural (Result.Moves, "piece"));
       Confirm;
+      if Attached then
+         In_Module.Replace (Arg (1), Old, Arg (3), Uid);
+         Put_Line ("The work goes on in the background; see: raid status "
+                   & Arg (1));
+         return;
+      end if;
       Join ((if Broken then Old else S.Swap_To), Arg (3));
       Do_Work;
    end Replace;
@@ -996,6 +1039,35 @@ package body Commands is
       Finish (Status, To_Ada (Message));
    end Attach;
 
+   --  Speed of the background work of an attached array.
+   procedure Rate is
+
+      --  In units of 10**6 bytes/s, as disks are sold.
+      function Speed (Name : String; Now : Disk_Offset) return Disk_Offset is
+        (if Has (Name) then Disk_Offset (Number (Name, 0)) * 1_000_000
+         else Now);
+
+      function Rate_Image (Value : Disk_Offset) return String is
+        (Trim (Disk_Offset'Image (Value / 1_000_000), Ada.Strings.Left)
+         & " MB/s on each disk");
+   begin
+      Parse (" --min --max ");
+      Expect (1, "an array name");
+      if not In_Module.Load (Arg (1)) then
+         raise Refused with "the array is not attached";
+      end if;
+      if Has ("--min") or else Has ("--max") then
+         In_Module.Set_Rate (Arg (1), Speed ("--min", In_Module.Least),
+                             Speed ("--max", In_Module.Most));
+         if not In_Module.Load (Arg (1)) then
+            return;
+         end if;
+      end if;
+      Line ("Minimum", Rate_Image (In_Module.Least));
+      Line ("Maximum", (if In_Module.Most = 0 then "no limit"
+                        else Rate_Image (In_Module.Most)));
+   end Rate;
+
    procedure Detach is
       use Interfaces.C;
 
@@ -1062,6 +1134,8 @@ package body Commands is
          Attach;
       elsif Name = "detach" then
          Detach;
+      elsif Name = "rate" then
+         Rate;
       elsif Name = "stop" then
          Stop;
       else

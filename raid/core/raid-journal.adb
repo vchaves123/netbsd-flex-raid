@@ -74,21 +74,33 @@ package body Raid.Journal is
       return Sum;
    end Checksum;
 
-   function P_Member (Z : Zone; Stripe : Natural) return Member is
-     (Z.Members (Layout.P_Column (Z.Kind, Z.Width, Stripe)));
+   function P_Member (S : State; Id : Zone_Id; Stripe : Natural) return Member
+   is
+     (Member_At
+        (S, Id, Layout.P_Column (S.Zones (Id).Kind, S.Zones (Id).Width, Stripe),
+         Stripe));
 
-   function On_P (Z : Zone; Stripe : Natural; D : Slot) return Boolean is
-     (Z.Kind /= Mirror and then not P_Member (Z, Stripe).Lost
-      and then P_Member (Z, Stripe).Disk = D);
+   function Q_Member (S : State; Id : Zone_Id; Stripe : Natural) return Member
+   is
+     (Member_At (S, Id, Layout.Q_Column (S.Zones (Id).Width, Stripe), Stripe));
 
-   function On_Q (Z : Zone; Stripe : Natural; D : Slot) return Boolean is
-     (Z.Kind = Raid6
-      and then not Z.Members (Layout.Q_Column (Z.Width, Stripe)).Lost
-      and then Z.Members (Layout.Q_Column (Z.Width, Stripe)).Disk = D);
+   function On (M : Member; D : Slot) return Boolean is
+     (not M.Lost and then M.Disk = D);
+
+   function On_P
+     (S : State; Id : Zone_Id; Stripe : Natural; D : Slot) return Boolean is
+     (S.Zones (Id).Kind /= Mirror and then On (P_Member (S, Id, Stripe), D));
+
+   function On_Q
+     (S : State; Id : Zone_Id; Stripe : Natural; D : Slot) return Boolean is
+     (S.Zones (Id).Kind = Raid6 and then On (Q_Member (S, Id, Stripe), D));
 
    function Data_Member
-     (Z : Zone; Stripe : Natural; I : Column) return Member is
-     (Z.Members (Layout.Data_Column (Z.Kind, Z.Width, Stripe, I)));
+     (S : State; Id : Zone_Id; Stripe : Natural; I : Column) return Member is
+     (Member_At
+        (S, Id,
+         Layout.Data_Column
+           (S.Zones (Id).Kind, S.Zones (Id).Width, Stripe, I), Stripe));
 
    procedure Describe (Z : Zone; C : Change; Info : out Entry_Info) is
    begin
@@ -129,9 +141,9 @@ package body Raid.Journal is
          for D in Slot loop
             if not Holds (D)
               and then
-                (On_P (S.Zones (Changes (N).Zone), Changes (N).Stripe, D)
+                (On_P (S, Changes (N).Zone, Changes (N).Stripe, D)
                  or else
-                 On_Q (S.Zones (Changes (N).Zone), Changes (N).Stripe, D))
+                 On_Q (S, Changes (N).Zone, Changes (N).Stripe, D))
             then
                Holds (D) := True;
                Disks := Disks + 1;
@@ -163,9 +175,9 @@ package body Raid.Journal is
                declare
                   C : Change renames Changes (N);
                   Z : Zone renames S.Zones (C.Zone);
-                  Is_P : constant Boolean := On_P (Z, C.Stripe, D);
+                  Is_P : constant Boolean := On_P (S, C.Zone, C.Stripe, D);
                begin
-                  if Is_P or else On_Q (Z, C.Stripe, D) then
+                  if Is_P or else On_Q (S, C.Zone, C.Stripe, D) then
                      Describe (Z, C, Info);
                      Mask := 0;
                      for I in Column loop
@@ -314,17 +326,19 @@ package body Raid.Journal is
               (if Z.In_Use then Layout.Data_Columns (Z.Kind, Z.Width)
                else 0);
          begin
-            if not On_P (Z, Info.Stripe, D)
-              and then not On_Q (Z, Info.Stripe, D)
-            then
+            if Count = 0 then
                Ok := False;
                return;
             end if;
             Map.Get (S, Info.Zone, Info.Stripe, Written, Ok);
+            --  The block that came with the entry may be lost by now.
+            Written := Written
+              and then (On_P (S, Info.Zone, Info.Stripe, D)
+                        or else On_Q (S, Info.Zone, Info.Stripe, D));
             Area.Disk_P := (others => 0);
             Area.Disk_Q := (others => 0);
             if Info.Has_Parity then
-               if On_P (Z, Info.Stripe, D) then
+               if On_P (S, Info.Zone, Info.Stripe, D) then
                   Take (Area.Disk_P);
                else
                   Take (Area.Disk_Q);
@@ -334,9 +348,9 @@ package body Raid.Journal is
                if Info.Touched (I) then
                   Take (Area.Delta_Block);
                   if Written
-                    and then not Data_Member (Z, Info.Stripe, I).Lost
+                    and then not Data_Member (S, Info.Zone, Info.Stripe, I).Lost
                   then
-                     Patch (S, Data_Member (Z, Info.Stripe, I), Info.Stripe,
+                     Patch (S, Data_Member (S, Info.Zone, Info.Stripe, I), Info.Stripe,
                             Info.From, Info.To, Area.Delta_Block, Ok);
                   end if;
                   if not Info.Has_Parity then
@@ -348,12 +362,12 @@ package body Raid.Journal is
             end loop;
             if not Written then
                null;
-            elsif On_P (Z, Info.Stripe, D) then
-               Patch (S, P_Member (Z, Info.Stripe), Info.Stripe,
+            elsif On_P (S, Info.Zone, Info.Stripe, D) then
+               Patch (S, P_Member (S, Info.Zone, Info.Stripe), Info.Stripe,
                       Info.From, Info.To, Area.Disk_P, Ok);
             else
                Patch
-                 (S, Z.Members (Layout.Q_Column (Z.Width, Info.Stripe)),
+                 (S, Q_Member (S, Info.Zone, Info.Stripe),
                   Info.Stripe, Info.From, Info.To, Area.Disk_Q, Ok);
             end if;
          end;

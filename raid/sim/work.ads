@@ -1,7 +1,9 @@
---  Performs one action of the engine on the loaded array, files included.
+--  Background work on the loaded array, files included.
 with Raid.Engine;
 
 package Work is
-   --  Do the I/O, change the tables and commit.
-   procedure Perform (A : Raid.Engine.Action);
+   --  Do part of the next action. Finished: it ended, and was committed.
+   procedure Step (A : out Raid.Engine.Action; Finished : out Boolean);
+   --  Do all of the next action.
+   procedure Perform;
 end Work;

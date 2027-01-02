@@ -110,8 +110,9 @@ package body Raid.Assembly is
          return;
       end if;
       for Id in 0 .. S.Zone_Limit - 1 loop
-         if not S.Journaled
-           and then S.Zones (Id).In_Use and then S.Zones (Id).Dirty
+         if S.Zones (Id).In_Use
+           and then ((S.Zones (Id).Dirty and then not S.Journaled)
+                     or else S.Zones (Id).Stale)
            and then S.Zones (Id).Kind /= Mirror
            and then Lost_Count (S.Zones (Id)) > 0
          then

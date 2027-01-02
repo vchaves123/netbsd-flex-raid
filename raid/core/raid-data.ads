@@ -62,8 +62,7 @@ package Raid.Data is
       Number  : Natural;
       Buffer  : in out Stripe;
       Matches : out Boolean;
-      Ok      : in out Boolean)
-     with Pre => not Tables.Dead (S.Zones (Id));
+      Ok      : in out Boolean);
 
    --  Read one block of the volume, recomputing it if its disk was lost.
    procedure Read_Logical
@@ -86,34 +85,34 @@ package Raid.Data is
       Changed : Parity.Flag_List;
       Ok      : in out Boolean);
 
-   --  The background operations. They only write to free space, except for
-   --  Resync_Zone, and leave the tables alone. They skip stripes that were
-   --  never written. Call Map.Save first.
+   --  Copy the next stripes of the job in the tables, at most Count of them
+   --  that hold data, and advance its Copied. Only the part after Saved is
+   --  written, which nobody uses yet, or wrong P and Q.
+   Most_Copied : constant := 64;
+   procedure Advance
+     (S : in out Tables.State; Count : Positive; Ok : in out Boolean)
+     with Pre => S.Job.Active and then Count <= Most_Copied;
 
-   --  Make P and Q match the data again. A zone with lost data is left as it
-   --  is: nothing tells which of its blocks is right.
-   procedure Resync_Zone
-     (S : Tables.State; Id : Zone_Id; Ok : in out Boolean);
+   --  Call before using a stripe. In a stale zone its copies may differ, or P
+   --  and Q be wrong: make them right now, so that losing a disk later does
+   --  not change what was read.
+   procedure Make_Right
+     (S : Tables.State; Id : Zone_Id; Number : Natural; Ok : in out Boolean);
 
-   procedure Copy_Piece
-     (S : Tables.State; Id : Zone_Id; Col : Column; To : Slot;
-      Piece : Piece_Id; Ok : in out Boolean);
+   --  Call before a write to a block. The job must copy it again.
+   procedure Touch
+     (S : in out Tables.State; Slice : Slice_Id; Offset : Natural;
+      Where : Place);
 
-   --  Recompute a lost piece into free space.
-   procedure Rebuild_Piece
-     (S : Tables.State; Id : Zone_Id; Col : Column; To : Slot;
-      Piece : Piece_Id; Ok : in out Boolean);
-
-   --  Write a new zone with the contents of the given slices. Nothing to do
-   --  when it will be blank.
+   --  A new zone with these slices would be blank.
    function Blank_Slices
      (S : Tables.State; Slices : Tables.Slice_List) return Boolean;
-   procedure Build_Zone
-     (S       : Tables.State;
-      Kind    : Raid_Kind;
-      Width   : Zone_Width;
-      Members : Tables.Member_List;
-      Slices  : Tables.Slice_List;
-      Ok      : in out Boolean);
+
+   --  A block of a disk cannot be read. Compute it from the others and write
+   --  it again. Useless: there is not enough left to compute it. Fixed: it can
+   --  be read now.
+   procedure Repair
+     (S : Tables.State; Disk : Slot; Offset : Disk_Offset;
+      Fixed, Useless : out Boolean);
 
 end Raid.Data;

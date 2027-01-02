@@ -31,6 +31,8 @@ package Store is
    --  The disks of the current array are whole disks, not files.
    On_Devices : Boolean := False;
    function Is_Device (Path : String) return Boolean;
+   --  Refuse a file in an array of whole disks, and the other way round.
+   procedure Check_Same_Sort (Path : String);
 
    --  Load the array with this name. Files come first, then whole disks. A disk that is absent or out of date is
    --  handled as failed.

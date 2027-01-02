@@ -6,7 +6,7 @@ RTS=		../hello_ada/rts
 ADC=		../hello_ada/gnat.adc
 CORE=		raid-layout raid-tables raid-metadata raid-parity raid-data raid-engine \
 		raid-assembly raid-volume \
-		raid-journal raid-map
+		raid-journal raid-map raid-service
 
 ADAFLAGS=	-O2 -gnat2022 -gnata -gnato -gnatwa -gnatwJ -gnatwe
 KFLAGS=		--RTS=${RTS} -gnatec=${ADC} -Icore -O2 -gnat2022 \

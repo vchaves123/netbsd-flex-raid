@@ -3,7 +3,7 @@ with Raid.Layout;
 package body Raid.Metadata is
    use Raid.Tables;
 
-   Magic : constant U64 := 16#34_58_45_4C_46_44_49_52#;
+   Magic : constant U64 := 16#35_58_45_4C_46_44_49_52#;
 
    --  Label: magic, length, disk identity, checksum of the tables, and
    --  checksum of the label itself.
@@ -97,6 +97,18 @@ package body Raid.Metadata is
       Put_Int (S.Swap_From);
       Put_Int (S.Swap_To);
       Put_Int (S.Steps_Done);
+      Put_Flag (S.Job.Active);
+      if S.Job.Active then
+         Put (1, U64 (Job_Kind'Pos (S.Job.Kind)));
+         Put_Int (S.Job.Zone);
+         Put_Int (S.Job.Col);
+         Put_Int (S.Job.To);
+         Put_Int (S.Job.Piece);
+         Put_Int (S.Job.Saved);
+         for Slice of S.Job.Slices loop
+            Put_Int (Slice);
+         end loop;
+      end if;
       for D in Slot loop
          Put (1, U64 (Disk_State'Pos (S.Disks (D).State)));
          Put_Flag (S.Disks (D).Leaving);
@@ -108,6 +120,7 @@ package body Raid.Metadata is
          if S.Zones (Id).In_Use then
             Put_Flag (S.Zones (Id).Dirty);
             Put_Flag (S.Zones (Id).Blank);
+            Put_Flag (S.Zones (Id).Stale);
             Put (1, U64 (Raid_Kind'Pos (S.Zones (Id).Kind)));
             Put (1, U64 (S.Zones (Id).Width));
             for C in 0 .. S.Zones (Id).Width - 1 loop
@@ -225,6 +238,19 @@ package body Raid.Metadata is
       S.Swap_From := Number (4, None, Slot'Last, 1);
       S.Swap_To := Number (4, None, Slot'Last, 1);
       S.Steps_Done := Number (4, 0, 2 ** 30, 1);
+      S.Job.Active := Flag;
+      if S.Job.Active then
+         S.Job.Kind := Job_Kind'Val (Number (1, 0, 3));
+         S.Job.Zone := Number (4, 0, Zone_Id'Last, 1);
+         S.Job.Col := Number (4, 0, Column'Last, 1);
+         S.Job.To := Number (4, 0, Slot'Last, 1);
+         S.Job.Piece := Number (4, 0, Piece_Id'Last, 1);
+         S.Job.Saved := Number (4, 0, S.Piece_Blocks, 1);
+         S.Job.Copied := S.Job.Saved;
+         for Slice of S.Job.Slices loop
+            Slice := Number (4, None, Slice_Id'Last, 1);
+         end loop;
+      end if;
       for D in Slot loop
          S.Disks (D).State := Disk_State'Val (Number (1, 0, 2));
          S.Disks (D).Leaving := Flag;
@@ -237,6 +263,7 @@ package body Raid.Metadata is
          if S.Zones (Id).In_Use then
             S.Zones (Id).Dirty := Flag;
             S.Zones (Id).Blank := Flag;
+            S.Zones (Id).Stale := Flag;
             S.Zones (Id).Kind := Kind;
             S.Zones (Id).Width := Number (1, 2, Max_Disks);
             if S.Zones (Id).Width < Layout.Min_Width (S.Zones (Id).Kind) then
@@ -254,6 +281,12 @@ package body Raid.Metadata is
       end loop;
       if Ok then
          Derive (S, Ok);
+      end if;
+      if Ok and then S.Job.Active then
+         Ok := S.Zones (S.Job.Zone).In_Use
+           and then S.Job.Col < S.Zones (S.Job.Zone).Width
+           and then (not Copying (S, S.Job.Zone)
+                     or else S.Disks (S.Job.To).State = Working);
       end if;
    end Decode;
 

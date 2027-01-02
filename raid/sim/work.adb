@@ -6,12 +6,18 @@ with Store;        use Store;
 
 package body Work is
 
-   procedure Perform (A : Action) is
+   --  1 MiB on each disk.
+   Stripes_Per_Step : constant := 16;
+
+   procedure Step (A : out Action; Finished : out Boolean) is
       S  : State renames Store.Current;
       Ok : Boolean := True;
    begin
-      Execute (S, A, Ok);
+      Raid.Engine.Step (S, Stripes_Per_Step, A, Finished, Ok);
       Check_IO (Ok);
+      if not Finished then
+         return;
+      end if;
       --  The files follow the disk numbers.
       if A.Kind = End_Swap then
          Promote (S.Swap_From, S.Swap_To);
@@ -26,6 +32,16 @@ package body Work is
       Raid.Data.Commit (S, Ok);
       Check_IO (Ok);
       Erase_Released;
+   end Step;
+
+   procedure Perform is
+      A        : Action;
+      Finished : Boolean;
+   begin
+      loop
+         Step (A, Finished);
+         exit when Finished or else A.Kind in Nothing | Blocked;
+      end loop;
    end Perform;
 
 end Work;

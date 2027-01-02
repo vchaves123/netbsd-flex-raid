@@ -1,6 +1,6 @@
 # Flexible RAID for NetBSD: agreed plan
 
-Status (2027-01-01): stage 1, the simulator, is done (see [raid/](raid/README.md)).
+Status (2027-01-02): stage 1, the simulator, is done (see [raid/](raid/README.md)).
 Design reference: [architecture slides](docs/flexible-raid-architecture.pptx).
 Where the slides differ from this plan, this plan wins.
 
@@ -80,19 +80,26 @@ which value is right, so it does not replace the journal. With two disks missing
 nothing can be compared, and the whole zone is suspect.
 
 ## Hot swap
-NetBSD finds new disks with `scsictl BUS scan any any` and lets one go with
-`scsictl BUS detach TARGET LUN`. Both are manual. The module must allow it:
+**Done** in the module. NetBSD finds new disks with `scsictl BUS scan any any` and
+lets one go with `scsictl BUS detach TARGET LUN`. Both are manual.
 
-- When a disk leaves the array or fails, wait for its requests to end, record on
-  the other disks that it left, then close it. Only then can it be detached. Say
-  which disk may be pulled out.
-- `remove` closes the disk after its data was copied, and erases its metadata. A
-  failed disk is closed at once and left as it is.
-- A disk that disappears is a failed disk. It must never hang the module.
-- `raid status` shows serial numbers, so that the right disk is pulled out.
+- A disk that cannot be written leaves the array at once: its requests end, the
+  other disks record that it left, and it is closed. Then the kernel says that it
+  can be pulled out. The request that failed is done again without it.
+- The spare takes over by itself.
+- A block that cannot be read is computed from the others and written again, which
+  makes most disks replace it. Only if that fails, or after 256 of them, the disk
+  leaves.
+- A disk that disappears is a failed disk. A request never waits longer than the
+  disk's own driver does.
+- When too many disks fail nothing more is written, and the tables do not say that
+  they failed. If they were only out of reach, attaching again brings all back.
+- `raid replace` puts a new disk in the place of a failed one, or of one that
+  still works, while the array is in use. A replaced disk that works loses its
+  metadata.
+- A new disk is never erased by itself: it always takes the command.
 - A new disk may have another name: disks are known by the ID in their metadata.
-- Starting a rebuild by itself on any new disk would erase it. Only as an
-  option, off by default.
+- Later: serial numbers in `raid status`, so that the right disk is pulled out.
 
 ## Stop and start
 - Every zone has a dirty mark, saved before its first write and cleared when its
@@ -147,37 +154,44 @@ written. `create` writes only the tables, and takes about a second.
   of deleted files still count as written, and rebuilds get slower with time.
 
 ## Disk interface
-Programs must treat the volume as an ordinary disk. The module registers it with
-disk(9) and answers all ioctls expected of a disk:
+**Done.** The volume is the disk `flex0`, also called `/dev/flex-NAME`. NetBSD's
+common disk code (dksubr.c) answers the ioctls:
 
-- Partitions: wedges, and GPT, which volumes over 2 TiB need. A disklabel cannot
-  describe them.
+- Partitions: disklabels up to 2 TiB, and wedges with GPT for any size. They are
+  found when the array is attached. Tested with a file system of 3.5 TiB.
 - Size, sector, alignment to the stripe, disk properties, cache and its flush.
 - Statistics, for `iostat`.
 - Ejecting and locking make no sense here, and get the error that fixed disks
-  give. TRIM comes with the map of written stripes. Kernel dumps are still open.
+  give.
+- Open: TRIM, which comes with the map of written stripes, and kernel dumps.
 
 ## Background work and response time
-Data moves in blocks of 64 KiB, but requests wait until the whole step ends: a
-piece (512 MiB on whole disks) or a new zone. That can take minutes. The tests do
-not show it because their pieces are small. To be solved before step 4 of the
-module:
+**Done.** `Raid.Engine.Step` does a little at a time, and `Raid.Service` runs it
+between requests.
 
-- Work in chunks of 1 MiB on each disk, and look at the requests between them. A
-  chunk of one block would cost a hard disk most of its time in moves of the head.
+- Chunks of 1 MiB on each disk. A chunk of one block would cost a hard disk most
+  of its time in moves of the head.
 - Requests come first. A token bucket gives background work a minimum: it fills at
   10 MB/s for each disk, and a chunk takes its size out of it. With requests
-  waiting, a chunk is done only when the bucket has enough. The bucket is small, so
-  that a busy period is not followed by a long burst.
-- With no request for about 50 ms it runs without a limit.
-- The minimum and a maximum (none by default) can be changed while in use.
+  waiting, a chunk is done only when there is credit. The bucket is small, so that
+  a busy period is not followed by a long burst.
+- With no request for 50 ms it runs without a limit.
+- `raid rate` changes the minimum and a maximum (none by default) while in use.
 - Requests to the disks for background work have a lower priority.
-- Keep a progress mark. A write to a part already copied goes to the old and to
-  the new place; a write to the rest goes only to the old one.
-- Save the mark from time to time, so that a power loss does not start the step
-  again. A piece of 2 TiB takes hours.
+- The tables record what is being copied and how far it is, every 1024 stripes
+  (64 MiB on each disk). What is before that mark is already in use at the new
+  place, and only there; the rest is still at the old one. So a power loss does not
+  start the step again, and nothing has to be written twice. A write between the
+  mark and the last stripe copied goes to the old place, and is copied again.
+- After a power loss the copies of a mirror, and the parity of zones without a
+  journal, are made right in the background too. A stripe used before that is made
+  right first, so what was read never changes when a disk is lost later.
 
-The table entry still changes only at the end.
+Measured on a RAID 5 of 4 virtual disks, reading 4 KiB at random: 1.2 ms on average
+without background work and 3.2 ms during a rebuild, 64 ms at worst. With a minimum
+that the disks cannot reach (40 MB/s), each request waits for a chunk: 55 ms. A
+rebuild alone runs at about 20 MB/s on each disk, because it reads one stripe at a
+time; reading several ahead is the way to make it faster.
 
 ## Next step
 The kernel module, on real disks. pud(4) was only a quick way to get a device:
@@ -187,11 +201,10 @@ tests power losses without risk.
 1. The `raid` command accepts real disks, still without a module. **Done.**
 2. Module that only reads: finds the disks, shows the device, unloads cleanly.
    **Done** (`module/`).
-3. Writes: FFS on the device. **Done.** The journal too. Immediate creation
-   and large disks are done as well. **Next**, before step 4: the pauses in
-   background work, then the disk interface, as described above.
-4. Disk errors: the disk leaves the array and the spare takes over.
-5. Online changes with the file system mounted.
+3. Writes: FFS on the device, the journal, immediate creation, large disks, pauses
+   in background work and the disk interface. **Done.**
+4. Disk errors: the disk leaves the array and the spare takes over. **Done.**
+5. **Next:** online changes with the file system mounted.
 
 The first version has one array and handles one request at a time. The core stays
 the same; a thin C layer does the disk access and the device, a kernel thread
@@ -317,8 +330,17 @@ tags to verify placement.
 - `raid check data` reads everything and verifies that each block is in the right
   place and that P and Q match.
 
-## Open items
-The minimum rate of background work.
+## Last in the queue: CPU use
+After everything else in this plan, in this order:
+
+1. Leave the kernel's global lock, which the module has only because it is the
+   default for drivers. It has locks of its own. To check first: opening and
+   closing disks in the thread, attach and detach, loading and unloading.
+2. One thread does everything, so a rebuild of a wide RAID 6 on fast disks may be
+   limited by one CPU. Measure it, then go from simple to complex: vector
+   instructions for the parity; other CPUs that only compute parity, without
+   touching tables or disks; several zones rebuilt at once, only if the others
+   are not enough.
 
 ## Existing experiments
 - hello_ada/, range_ada/: Ada modules proven in the kernel (NetBSD 11.1 test VM).

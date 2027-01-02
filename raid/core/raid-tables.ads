@@ -23,6 +23,8 @@ package Raid.Tables is
       Dirty   : Boolean;
       --  Nothing was written yet: everything reads as zeros.
       Blank   : Boolean;
+      --  P and Q may still be wrong after a power loss.
+      Stale   : Boolean;
       Kind    : Raid_Kind;
       Width   : Zone_Width;
       Members : Member_List;
@@ -46,6 +48,26 @@ package Raid.Tables is
       Cap    : Natural;
       --  Volume size.
       Slices : Slice_Count;
+   end record;
+
+   --  Data being copied. The array is in use meanwhile.
+   --  Rebuild_Job and Move_Job write one piece of a zone again on disk To, and
+   --  Build_Job a new zone with Slices. What is before Saved is already in use
+   --  at the new place, and only there; the rest is still at the old one. Saved
+   --  is on the disks, so a power loss changes nothing. The stripes from Saved
+   --  to Copied were copied too, but a write to one of them goes to the old
+   --  place, and it must be copied again.
+   type Job_Kind is (Resync_Job, Rebuild_Job, Move_Job, Build_Job);
+   type Job_Record is record
+      Active : Boolean;
+      Kind   : Job_Kind;
+      Zone   : Zone_Id;
+      Col    : Column;
+      To     : Slot;
+      Piece  : Piece_Id;
+      Slices : Slice_List;
+      Saved  : Natural;
+      Copied : Natural;
    end record;
 
    subtype Name_Length is Integer range 0 .. 32;
@@ -81,6 +103,7 @@ package Raid.Tables is
       Swap_To      : Any_Slot;
       --  Steps done since the current work began, to show progress.
       Steps_Done   : Natural;
+      Job          : Job_Record;
 
       Disks        : Disk_Table;
       Zones        : Zone_Table;
@@ -107,7 +130,7 @@ package Raid.Tables is
    function Usable (S : State; D : Slot) return Boolean is
      (S.Disks (D).State = Working
       and then not S.Disks (D).Leaving
-      and then D /= S.Swap_To);
+      and then D /= S.Swap_From and then D /= S.Swap_To);
 
    function Holds (Z : Zone; D : Slot) return Boolean;
    function Lost_Count (Z : Zone) return Natural;
@@ -132,6 +155,20 @@ package Raid.Tables is
       Members : out Member_List;
       Ok      : out Boolean);
 
+   --  One piece of a zone is being written again.
+   function Copying (S : State; Id : Zone_Id) return Boolean is
+     (S.Job.Active and then S.Job.Zone = Id
+      and then S.Job.Kind in Rebuild_Job | Move_Job);
+
+   --  Where a block of a stripe is now.
+   function Member_At
+     (S : State; Id : Zone_Id; Col : Column; Stripe : Natural) return Member
+   is
+     (if Copying (S, Id) and then S.Job.Col = Col
+        and then Stripe < S.Job.Saved
+      then (S.Job.To, S.Job.Piece, False, None)
+      else S.Zones (Id).Members (Col));
+
    --  Table changes. They keep the derived tables up to date. New zones are
    --  blank.
    procedure Add_Zone
@@ -145,6 +182,9 @@ package Raid.Tables is
    procedure Place
      (S : in out State; Id : Zone_Id; Col : Column; To : Slot;
       Piece : Piece_Id);
+   procedure Drop_Zone (S : in out State; Id : Zone_Id);
+   procedure Assign_Slice
+     (S : in out State; Id : Zone_Id; Col : Column; Slice : Slice_Id);
    procedure Lose_Disk (S : in out State; D : Slot);
 
    --  Older says that a disk failed, but Newer still uses it. Disks never

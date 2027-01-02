@@ -22,6 +22,7 @@ package Commands is
      & "  check NAME [--parity]" & NL
      & "  attach NAME" & NL
      & "  detach NAME" & NL
+     & "  rate NAME [--min MB/S] [--max MB/S]" & NL
      & "  serve NAME [--major N] [--sync] [--cuts DIR [--cut-every N]]" & NL
      & "  stop NAME" & NL
      & "  fail NAME DISK" & NL
@@ -41,7 +42,10 @@ package Commands is
      & "These and write take --crash-after N, to simulate a power loss during"
      & NL & "write number N. Continue with resume." & NL
      & "attach gives an array of whole disks to the kernel module, which makes it"
-     & NL & "a disk, /dev/flex-NAME." & NL
+     & NL & "a disk, flex0, also called /dev/flex-NAME. Then status, map, fail, replace"
+     & NL & "and rate work while it is in use. rate sets the speed of the background"
+     & NL & "work on each disk: the minimum even when the array is busy (10), and the"
+     & NL & "maximum (0: no limit)." & NL
      & "serve makes the array a disk, /dev/flex-NAME. It needs root and the pud"
      & NL & "module. With --cuts it also saves copies of the disks as a power loss"
      & NL & "would leave them, about every N writes. Other commands for the array then run in the server.";

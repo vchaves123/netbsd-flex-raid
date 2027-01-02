@@ -68,6 +68,20 @@ package body Raid.IO is
       Disk_Files.Flush_All (Ok);
    end Flush;
 
+   --  Here the first error ends the program, and Store looks after the files.
+
+   procedure Take_Failure
+     (Disk : out Any_Slot; Offset : out Disk_Offset; Writing : out Boolean) is
+   begin
+      Disk := None;
+      Offset := 0;
+      Writing := False;
+   end Take_Failure;
+
+   procedure Retire (Disk : Slot; Erase : Boolean) is null;
+   procedure Erase_Retired is null;
+   procedure Rename (From, To : Slot) is null;
+
    function Calloc
      (Count, Size : size_t) return Raid.Memory.Buffers_Access
      with Import, Convention => C, External_Name => "calloc";

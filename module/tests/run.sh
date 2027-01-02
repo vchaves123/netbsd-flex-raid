@@ -86,6 +86,20 @@ attach() {
 detach() {
 	run "$RAID" detach t
 }
+settle() {				# wait for the background work
+	CHECKS=$((CHECKS + 1))
+	tries=0
+	while "$RAID" status t > out 2>&1 &&
+	    grep -q '^State:.*\(BUILDING\|PLACING\|CHECKING\)' out; do
+		tries=$((tries + 1))
+		[ $tries -gt 240 ] && { fail "the work never ends"; return; }
+		sleep 0.5
+	done
+}
+state() {				# state PATTERN
+	run "$RAID" status t
+	has "^State: +$1"
+}
 create() {				# create TYPE SPARES SIZE DISK...
 	free
 	type=$1 spares=$2 size=$3
@@ -94,7 +108,8 @@ create() {				# create TYPE SPARES SIZE DISK...
 	    --size $size "$@" --yes
 }
 
-cc -O2 -Wall -o "$WORK/stress" "$here/../module/tests/stress.c" || exit 1
+cc -O2 -Wall -o "$WORK/stress" "$here/../module/tests/stress.c" &&
+cc -O2 -Wall -o "$WORK/break" "$here/../module/tests/break.c" || exit 1
 
 start "without an array"
 free
@@ -111,14 +126,13 @@ start "files"
 create raid5 0 200M $A $B $C $D
 attach
 echo "    $(cat out)"
-run newfs -O 2 /dev/rflex-t
+run newfs -I -O 2 /dev/rflex-t
 for options in "" "-o log"; do
 	run mount -t ffs $options /dev/flex-t "$M"
 	copy 1
 	refuse 'in use' "$RAID" detach t
 	refuse 'busy' modunload flexraid
 	refuse 'already has' "$RAID" attach t
-	refuse 'in use' "$RAID" fail t $B --yes
 	run umount "$M"
 	run fsck_ffs -f -n /dev/rflex-t
 	CHECKS=$((CHECKS + 1))
@@ -216,6 +230,146 @@ for type in raid6 mirror; do
 	intact
 done
 
+start "an ordinary disk"
+create raid5 0 200M $A $B $C $D
+attach
+run gpt create flex0
+run gpt add -t ffs -l flextest flex0
+wedge() {
+	dkctl flex0 listwedges | sed -n 's/^\(dk[0-9]*\): flextest.*/\1/p'
+}
+detach
+attach					# it finds the partition by itself
+same "a partition" "1" "$(wedge | wc -l | tr -d ' ')"
+run newfs -O 2 /dev/r$(wedge)
+run mount -t ffs NAME=flextest "$M"
+copy 1
+refuse 'in use' "$RAID" detach t
+files
+run umount "$M"
+run fsck_ffs -f -n /dev/r$(wedge)
+run iostat -x flex0
+has '^flex0 '
+run dkctl flex0 getcache
+run dkctl flex0 synccache
+run dkctl flex0 strategy
+run disklabel flex0
+run gpt destroy flex0
+detach
+
+start "disks fail in use"
+busy() {				# busy SEED REQUESTS: in the background
+	"$WORK/stress" /dev/rflex-t $1 $2 > stress.out 2>&1 &
+	writer=$!
+}
+idle() {
+	CHECKS=$((CHECKS + 1))
+	wait $writer || fail "the writer: $(cat stress.out)"
+}
+for type in "raid5 1" "raid6 1" "mirror 1"; do
+	echo "    $type"
+	create $type 200M $A $B $C $D $E
+	attach
+	run dd if=/dev/urandom of=/dev/rflex-t bs=1m count=190
+	# a spare takes over
+	busy 21 800
+	run "$WORK/break" t 1
+	idle
+	settle
+	state ok
+	has '^1 +FAILED'
+	want=$(volume)
+	# the next one leaves no spare space: another takes its place at once
+	busy 22 800
+	run "$RAID" fail t $C --yes
+	idle
+	want=$(volume)
+	busy 23 800
+	run "$RAID" replace t $C $F --yes
+	idle
+	want=$(volume)
+	settle
+	run "$RAID" replace t 1 $G --yes
+	settle
+	state ok
+	same "volume, two disks replaced" "$want" "$(volume)"
+	# one that still works, and then the new one dies
+	run "$RAID" wipe $B --yes
+	busy 24 800
+	run "$RAID" replace t $D $B --yes
+	idle
+	settle
+	state ok
+	# sectors that cannot be read are written again
+	want=$(volume)
+	for n in 300 301 420 500; do
+		run "$WORK/break" t $((n % 5)) $((n * 65536 + 1024))
+	done
+	same "volume with bad sectors" "$want" "$(volume)"
+	run "$RAID" status t
+	CHECKS=$((CHECKS + 1))
+	grep -q FAILED out && fail "a bad sector cost a disk"
+	detach
+	attach
+	same "attached again" "$want" "$(volume)"
+	detach
+	intact
+done
+
+start "too many disks fail"
+create raid5 0 200M $A $B $C $D
+attach
+run dd if=/dev/urandom of=/dev/rflex-t bs=1m count=100
+want=$(volume)
+run "$RAID" fail t $A --yes
+refuse 'does not survive' "$RAID" fail t $B --yes
+same "degraded" "$want" "$(volume)"
+run "$WORK/break" t 2
+CHECKS=$((CHECKS + 1))
+timeout 60 dd if=/dev/zero of=/dev/rflex-t bs=64k count=10 oseek=100 \
+    > out 2>&1 && fail "a write without enough disks was accepted"
+state FAILED
+detach
+# the disk was only out of reach: nothing is lost
+attach
+same "back again" "$(echo "$want")" "$(volume)"
+detach
+
+start "speed of the background work"
+create raid5 1 1G $A $B $C $D $E
+attach
+run dd if=/dev/zero of=/dev/rflex-t bs=1m count=1000
+run "$RAID" rate t --max 20
+run "$RAID" fail t $A --yes
+sleep 3
+state 'REBUILDING'			# 350 MB would take a second or two
+run "$RAID" rate t --min 50 --max 0
+settle
+state ok
+detach
+intact
+
+start "stopped in the middle of a copy"
+create raid5 1 1G $A $B $C $D $E
+attach
+run dd if=/dev/urandom of=/dev/rflex-t bs=1m count=1000
+want=$(volume)
+run "$RAID" rate t --max 20
+run "$RAID" fail t $A --yes
+for i in 1 2 3; do
+	sleep 2
+	detach
+	attach
+	run "$RAID" rate t --max 20
+done
+same "volume, half rebuilt" "$want" "$(volume)"
+run "$RAID" rate t --max 0
+settle
+state ok
+same "volume, rebuilt" "$want" "$(volume)"
+detach
+intact
+
 start "random writes"
 seed=1
 random() {				# random REQUESTS
@@ -225,6 +379,7 @@ random() {				# random REQUESTS
 	detach
 	attach
 	same "volume after attaching again" "$want" "$(volume)"
+	settle
 	detach
 	seed=$((seed + 1))
 }
@@ -274,6 +429,7 @@ ends clear $A
 refuse 'unfinished' "$RAID" attach t
 ends load $A $A
 attach
+settle
 detach
 intact
 
