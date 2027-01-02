@@ -39,6 +39,7 @@ package body Raid.Tables is
       S.Name_Last := 0;
       S.Generation := 0;
       S.Piece_Blocks := 1;
+      S.Journal_Blocks := 0;
       S.Pieces := 0;
       S.Slack := 0;
       S.Current := (Mirror, 2, 0, 2, 0);

@@ -1,4 +1,5 @@
---  Disks made of ordinary files, with power loss simulation.
+--  Disks, which are ordinary files or whole disks of NetBSD, with power loss
+--  simulation.
 with Raid;   use Raid;
 with System; use System;
 
@@ -8,16 +9,25 @@ package Disk_Files is
    No_File : constant File;
 
    procedure Open (Path : String; Result : out File; Ok : out Boolean);
+   --  Open a whole disk by name, such as sd1.
+   procedure Open_Device
+     (Name : String; Write : Boolean; Result : out File; Ok : out Boolean);
+   --  Names of the disks of this machine, separated by spaces.
+   function Device_Names return String;
+   --  Partitions (wedges) of a disk.
+   function Partitions (Item : File) return Natural;
    procedure Close (Item : in out File);
    function Size (Item : File) return Disk_Offset;
-   --  Keep other raid programs from changing the file while it is open.
-   --  False when one of them has it already.
-   function Lock (Item : File) return Boolean;
+   --  Keep others from changing the disk while it is open. False when it is
+   --  in use already. Name is only needed for a whole disk.
+   function Lock (Item : File; Name : String) return Boolean;
 
    --  Offset of each metadata copy.
    function Meta_Offset (Item : File; Copy : Meta_Copy) return Disk_Offset;
    procedure Read_Meta
      (Item : File; Copy : Meta_Copy; Data : out Meta_Buffer);
+   --  Both places for the metadata hold only zeros.
+   function Blank (Item : File) return Boolean;
    --  Destroy both copies.
    procedure Erase_Meta (Item : File; Ok : out Boolean);
 
@@ -47,7 +57,8 @@ package Disk_Files is
    --  Directory. It is saved too, so that a test can tell what was safe.
    procedure Save_Power_Losses (Directory : String; Every : Positive);
 
-   --  Really wait for the disk on each flush. Not needed to survive a
+   --  Really wait for files on each flush, as is always done for whole
+   --  disks. Not needed to survive a
    --  simulated crash, and slow.
    Sync : Boolean := False;
 

@@ -16,14 +16,22 @@ package body Disk_Files is
      (Fd : int; Buf : Address; Count : size_t; Offset : Long_Long_Integer)
       return ptrdiff_t
      with Import, Convention => C, External_Name => "pwrite";
-   function C_Lseek
-     (Fd : int; Offset : Long_Long_Integer; Whence : int)
-      return Long_Long_Integer
-     with Import, Convention => C, External_Name => "lseek";
-   function C_Flock (Fd : int; Operation : int) return int
-     with Import, Convention => C, External_Name => "flock";
-   function C_Fsync (Fd : int) return int
-     with Import, Convention => C, External_Name => "fsync";
+   function C_Names (Buf : out char_array; Size : int) return int
+     with Import, Convention => C, External_Name => "disk_names";
+   function C_Open (Name : char_array; Writing : int) return int
+     with Import, Convention => C, External_Name => "disk_open";
+   function C_Lock (Fd : int; Name : char_array) return int
+     with Import, Convention => C, External_Name => "disk_lock";
+   procedure C_Close (Fd : int)
+     with Import, Convention => C, External_Name => "disk_close";
+   function C_Size (Fd : int) return Long_Long_Integer
+     with Import, Convention => C, External_Name => "disk_size";
+   function C_Flush (Fd : int) return int
+     with Import, Convention => C, External_Name => "disk_flush";
+   function C_Is_Device (Fd : int) return int
+     with Import, Convention => C, External_Name => "disk_is_device";
+   function C_Partitions (Fd : int) return int
+     with Import, Convention => C, External_Name => "disk_partitions";
 
    Files : array (Slot) of File := (others => No_File);
 
@@ -78,24 +86,36 @@ package body Disk_Files is
    procedure Close (Item : in out File) is
    begin
       if Item /= No_File then
-         GNAT.OS_Lib.Close (GNAT.OS_Lib.File_Descriptor (Item));
+         C_Close (int (Item));
          Item := No_File;
       end if;
    end Close;
 
    function Size (Item : File) return Disk_Offset is
-      Seek_End : constant := 2;
-      Result   : constant Long_Long_Integer :=
-        C_Lseek (int (Item), 0, Seek_End);
+      Result : constant Long_Long_Integer := C_Size (int (Item));
    begin
       return (if Result < 0 then 0 else Disk_Offset (Result));
    end Size;
 
-   function Lock (Item : File) return Boolean is
-      Exclusive_No_Wait : constant := 2 + 4;
+   procedure Open_Device
+     (Name : String; Write : Boolean; Result : out File; Ok : out Boolean) is
    begin
-      return C_Flock (int (Item), Exclusive_No_Wait) = 0;
-   end Lock;
+      Result := File (C_Open (To_C (Name), (if Write then 1 else 0)));
+      Ok := Result /= No_File;
+   end Open_Device;
+
+   function Device_Names return String is
+      Names : char_array (0 .. 4095) := (others => nul);
+      Last  : constant int := C_Names (Names, Names'Length);
+   begin
+      return (if Last <= 0 then "" else To_Ada (Names));
+   end Device_Names;
+
+   function Partitions (Item : File) return Natural is
+     (Natural (C_Partitions (int (Item))));
+
+   function Lock (Item : File; Name : String) return Boolean is
+     (C_Lock (int (Item), To_C (Name)) = 0);
 
    function Meta_Offset (Item : File; Copy : Meta_Copy) return Disk_Offset is
      (if Copy = 0 then 0
@@ -112,6 +132,19 @@ package body Disk_Files is
       end if;
    end Read_Meta;
 
+   function Blank (Item : File) return Boolean is
+      Data : Meta_Buffer;
+   begin
+      for Copy in Meta_Copy loop
+         if not Get (Item, Data'Address, Meta_Bytes, Meta_Offset (Item, Copy))
+           or else (for some B of Data => B /= 0)
+         then
+            return False;
+         end if;
+      end loop;
+      return True;
+   end Blank;
+
    procedure Erase_Meta (Item : File; Ok : out Boolean) is
       Zero : constant Meta_Buffer := (others => 0);
    begin
@@ -120,7 +153,7 @@ package body Disk_Files is
          Ok := Ok and then Put (Item, Zero'Address, Meta_Bytes,
                                 Meta_Offset (Item, Copy));
       end loop;
-      Ok := Ok and then C_Fsync (int (Item)) = 0;
+      Ok := Ok and then C_Flush (int (Item)) = 0;
    end Erase_Meta;
 
    procedure Attach (Disk : Slot; Item : File) is
@@ -283,13 +316,14 @@ package body Disk_Files is
    procedure Flush_All (Ok : in out Boolean) is
    begin
       Pending.Clear;
-      if Sync then
-         for Item of Files loop
-            if Item /= No_File and then C_Fsync (int (Item)) /= 0 then
-               Ok := False;
-            end if;
-         end loop;
-      end if;
+      for Item of Files loop
+         if Item /= No_File
+           and then (Sync or else C_Is_Device (int (Item)) /= 0)
+           and then C_Flush (int (Item)) /= 0
+         then
+            Ok := False;
+         end if;
+      end loop;
    end Flush_All;
 
    procedure Tracked_Read

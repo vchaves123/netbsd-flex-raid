@@ -3,7 +3,7 @@ with Raid.Layout;
 package body Raid.Metadata is
    use Raid.Tables;
 
-   Magic : constant U64 := 16#31_58_45_4C_46_44_49_52#;
+   Magic : constant U64 := 16#32_58_45_4C_46_44_49_52#;
 
    --  Label: magic, length, disk identity, checksum of the tables, and
    --  checksum of the label itself.
@@ -86,6 +86,7 @@ package body Raid.Metadata is
          Put (1, U64 (Character'Pos (S.Name (I))));
       end loop;
       Put_Int (S.Piece_Blocks);
+      Put_Int (S.Journal_Blocks);
       Put_Int (S.Pieces);
       Put_Int (S.Slack);
       Put_Settings (S.Current);
@@ -211,6 +212,7 @@ package body Raid.Metadata is
          S.Name (I) := Character'Val (Number (1, 0, 255));
       end loop;
       S.Piece_Blocks := Number (4, 1, 2 ** 20, 1);
+      S.Journal_Blocks := Number (4, 0, 2 ** 20, 1);
       S.Pieces := Number (4, 0, Max_Pieces, 1);
       S.Slack := Number (4, 0, Max_Pieces, 1);
       Get_Settings (S.Current);

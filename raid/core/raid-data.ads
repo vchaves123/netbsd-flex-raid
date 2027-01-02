@@ -26,7 +26,7 @@ package Raid.Data is
      (S : Tables.State; M : Tables.Member; Stripe : Natural)
       return Disk_Offset
    is
-     (Meta_Bytes
+     (Meta_Bytes + Disk_Offset (S.Journal_Blocks) * Block_Bytes
       + (Disk_Offset (M.Piece) * Disk_Offset (S.Piece_Blocks)
          + Disk_Offset (Stripe)) * Block_Bytes);
 

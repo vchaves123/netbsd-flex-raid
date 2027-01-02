@@ -133,7 +133,7 @@ package body Commands is
       Largest : Natural := 0;
       Ok      : Boolean := True;
    begin
-      Parse (" --type --spares --max-width --slack --piece --yes --sync ");
+      Parse (" --type --spares --max-width --slack --piece --size --yes --sync ");
       if Arguments.Is_Empty then
          raise Usage_Error with "expected an array name and its disks";
       elsif not Has ("--type") then
@@ -143,7 +143,10 @@ package body Commands is
       Disks := Natural (Arguments.Length) - 1;
       Spares := Number ("--spares", Raid.Layout.Recommended_Spares (Disks));
       Cap := Number ("--max-width", 12);
-      Piece := Size ("--piece", 2 ** 20);
+      if Disks > 0 then
+         On_Devices := Is_Device (Arg (2));
+      end if;
+      Piece := Size ("--piece", (if On_Devices then 2 ** 29 else 2 ** 20));
       if Arg (1)'Length not in 1 .. 32 then
          raise Refused with "the array name must have 1 to 32 characters";
       elsif Piece not in Block_Bytes .. 2 ** 30
@@ -163,13 +166,16 @@ package body Commands is
       S.Name_Last := Arg (1)'Length;
       S.Name := Head (Arg (1), 32);
       S.Piece_Blocks := Positive (Piece / Block_Bytes);
+      --  Files are only for tests, and may be too small for a journal.
+      S.Journal_Blocks :=
+        (if On_Devices then Journal_Bytes / Block_Bytes else 0);
       S.Slack := Number ("--slack", 2);
       S.Pieces := Natural'Last;
       for D in 0 .. Disks - 1 loop
          Check_Unclaimed (Arg (D + 2));
          declare
             Fit : constant Natural :=
-              Pieces_In (Arg (D + 2), S.Piece_Blocks);
+              Pieces_In (Arg (D + 2), S.Piece_Blocks, S.Journal_Blocks);
          begin
             S.Pieces := Natural'Min (S.Pieces, Fit);
             Largest := Natural'Max (Largest, Fit);
@@ -189,6 +195,13 @@ package body Commands is
       S.Current.Width := Raid.Layout.Array_Width (Kind, Disks, Spares, Cap);
       S.Current.Slices := Raid.Layout.Capacity
         (Kind, Disks, Spares, S.Pieces - S.Slack, S.Current.Width);
+      if Has ("--size") then
+         S.Current.Slices := Natural
+           (Disk_Offset'Min
+              (Disk_Offset (S.Current.Slices),
+               (Size ("--size", 0) + Slice_Bytes (S) - 1)
+               / Slice_Bytes (S)));
+      end if;
       S.Target := S.Current;
       Allocate_All (S, Ok);
       if not Ok or else S.Current.Slices = 0 then
@@ -548,9 +561,9 @@ package body Commands is
       Needed : constant Natural := S.Pieces;
    begin
       Check_Unclaimed (Path);
-      if Pieces_In (Path, S.Piece_Blocks) < Needed then
+      if Pieces_In (Path, S.Piece_Blocks, S.Journal_Blocks) < Needed then
          raise Refused with Path & " is too small: it holds "
-           & Plural (Pieces_In (Path, S.Piece_Blocks), "piece")
+           & Plural (Pieces_In (Path, S.Piece_Blocks, S.Journal_Blocks), "piece")
            & " and the array uses " & Image (Needed);
       end if;
    end Check_New_Disk;

@@ -79,6 +79,38 @@ from P and from Q differs when a write was cut. That shows the error, but not
 which value is right, so it does not replace the journal. With two disks missing
 nothing can be compared, and the whole zone is suspect.
 
+## Hot swap
+NetBSD finds new disks with `scsictl BUS scan any any` and lets one go with
+`scsictl BUS detach TARGET LUN`. Both are manual. The module must allow it:
+
+- When a disk leaves the array or fails, wait for its requests to end, record on
+  the other disks that it left, then close it. Only then can it be detached. Say
+  which disk may be pulled out.
+- `remove` closes the disk after its data was copied, and erases its metadata. A
+  failed disk is closed at once and left as it is.
+- A disk that disappears is a failed disk. It must never hang the module.
+- `raid status` shows serial numbers, so that the right disk is pulled out.
+- A new disk may have another name: disks are known by the ID in their metadata.
+- Starting a rebuild by itself on any new disk would erase it. Only as an
+  option, off by default.
+
+## Stop and start
+- Every zone has a dirty mark, saved before its first write and cleared when its
+  parity is right. On a normal shutdown the module waits for the writes, flushes
+  the disks and clears all marks. Then a disk can be missing on the next start
+  without any risk, even without the journal.
+- After a sudden stop only dirty zones are checked. Until the journal exists,
+  start once with all the disks before taking one out.
+- Record that a disk is missing before the first write without it. When it comes
+  back late, the newer tables of the other disks keep it out.
+
+Proposed, not agreed yet:
+
+- `raid rejoin`: take back a disk of the same array without `wipe`.
+- Rebuild only the zones written while it was away. Helps only without a spare.
+- A mirror of two disks started once with each alone: stop and ask which one is
+  right. Now the one with the higher version wins without a warning.
+
 ## Small writes
 To be done in the kernel module. Now every small write reads the whole stripe.
 Reading only the old data and the old parity is enough: new parity = old parity
@@ -90,7 +122,7 @@ The kernel module, on real disks. pud(4) was only a quick way to get a device:
 `pud/` and `raid serve` stay as they are. The simulator stays too, because it
 tests power losses without risk.
 
-1. The `raid` command accepts real disks, still without a module.
+1. The `raid` command accepts real disks, still without a module. **Done.**
 2. Module that only reads: finds the disks, shows the device, unloads cleanly.
 3. Writes: FFS on the device.
 4. Disk errors: the disk leaves the array and the spare takes over.

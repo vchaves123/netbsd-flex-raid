@@ -1,4 +1,5 @@
 with Ada.Directories;
+with Ada.Strings.Fixed;
 with Ada.Streams.Stream_IO;
 with Disk_Files;
 with Interfaces.C;
@@ -15,13 +16,54 @@ package body Store is
      (if Path'Length > 0 and then Path (Path'First) = '/' then Path
       else To_String (Directory) & "/" & Path);
 
+   --  Whole disks are known by their names, without /dev/.
+   function Short (Path : String) return String is
+     (if Path'Length > 5
+        and then Path (Path'First .. Path'First + 4) = "/dev/"
+      then Path (Path'First + 5 .. Path'Last) else Path);
+
+   function Is_Device (Path : String) return Boolean is
+      Names : constant String := " " & Disk_Files.Device_Names & " ";
+      Known : constant Boolean :=
+        Path /= "" and then Ada.Strings.Fixed.Index (Path, " ") = 0
+        and then Ada.Strings.Fixed.Index (Names, " " & Short (Path) & " ") > 0;
+   begin
+      if Short (Path) /= Path then
+         if not Known then
+            raise Refused with Path & " is not a whole disk; use a name such "
+              & "as sd1";
+         end if;
+         return True;
+      end if;
+      return Known and then not Ada.Directories.Exists (Full_Path (Path));
+   end Is_Device;
+
+   procedure Open_Disk
+     (Path  : String;
+      Write : Boolean;
+      Item  : out Disk_Files.File)
+   is
+      Ok : Boolean;
+   begin
+      if Is_Device (Path) then
+         Disk_Files.Open_Device (Short (Path), Write, Item, Ok);
+      else
+         Disk_Files.Open (Full_Path (Path), Item, Ok);
+      end if;
+      if not Ok then
+         raise Refused with "cannot open " & Path;
+      end if;
+   end Open_Disk;
+
    function Socket_Path (Name : String) return String is
      (To_String (Directory) & "/.raid-" & Name & ".sock");
 
    procedure Lock (Item : Disk_Files.File; Path : String) is
    begin
-      if not Disk_Files.Lock (Item) then
-         raise Refused with Path & " is in use by another raid program";
+      if not Disk_Files.Lock (Item, Short (Path)) then
+         raise Refused with Path
+           & (if Is_Device (Path) then " is in use"
+              else " is in use by another raid program");
       end if;
    end Lock;
 
@@ -52,7 +94,38 @@ package body Store is
       end if;
    end Newest;
 
-   --  Call Process for each file of the directory that holds metadata.
+   --  Call Process for each whole disk that holds metadata. The disks are only
+   --  read.
+   procedure Scan_Devices
+     (Process : not null access procedure
+        (Path : String; Item : in out Disk_Files.File; Uid : U64))
+   is
+      Names : constant String := Disk_Files.Device_Names & " ";
+      First : Positive := 1;
+      File  : Disk_Files.File;
+      Uid   : U64;
+      Found : Boolean;
+   begin
+      for I in Names'Range loop
+         if Names (I) = ' ' then
+            if I > First then
+               Disk_Files.Open_Device
+                 (Names (First .. I - 1), False, File, Found);
+               if Found then
+                  Newest (File, Uid, Found);
+                  if Found then
+                     Process (Names (First .. I - 1), File, Uid);
+                  end if;
+                  Disk_Files.Close (File);
+               end if;
+            end if;
+            First := I + 1;
+         end if;
+      end loop;
+   end Scan_Devices;
+
+   --  Call Process for each disk that holds metadata: files of the directory
+   --  or whole disks.
    procedure Scan
      (Process : not null access procedure
         (Path : String; Item : in out Disk_Files.File; Uid : U64))
@@ -64,6 +137,10 @@ package body Store is
       Uid    : U64;
       Found  : Boolean;
    begin
+      if On_Devices then
+         Scan_Devices (Process);
+         return;
+      end if;
       Start_Search (Search, To_String (Directory), "",
                     (Ordinary_File => True, others => False));
       while More_Entries (Search) loop
@@ -125,6 +202,10 @@ package body Store is
                   if Scratch.Generation + 1 >= Current.Generation then
                      Late (D) := Scratch.Generation < Current.Generation;
                      if Write then
+                        if On_Devices then
+                           Disk_Files.Close (Item);
+                           Open_Disk (Path, True, Item);
+                        end if;
                         Lock (Item, Path);
                      end if;
                      Disk_Files.Attach (D, Item);
@@ -152,10 +233,15 @@ package body Store is
       if Server_Connection >= 0 then
          raise Served_Elsewhere;
       end if;
+      On_Devices := False;
       Scan (Pick'Access);
       if not Found then
+         On_Devices := True;
+         Scan (Pick'Access);
+      end if;
+      if not Found then
          raise Refused with "no array named " & Name & " in "
-           & To_String (Directory);
+           & To_String (Directory) & " or on the disks";
       end if;
       Paths := (others => To_Unbounded_String ("(not found)"));
       Scan (Connect'Access);
@@ -179,15 +265,11 @@ package body Store is
 
    procedure Join (Disk : Slot; Path : String) is
       Item : Disk_Files.File;
-      Ok   : Boolean;
    begin
-      Disk_Files.Open (Full_Path (Path), Item, Ok);
-      if not Ok then
-         raise Refused with "cannot open " & Path;
-      end if;
+      Open_Disk (Path, True, Item);
       Lock (Item, Path);
       Disk_Files.Attach (Disk, Item);
-      Paths (Disk) := To_Unbounded_String (Path);
+      Paths (Disk) := To_Unbounded_String (Short (Path));
    end Join;
 
    Released : array (Slot) of Disk_Files.File :=
@@ -233,7 +315,8 @@ package body Store is
          return Integer'Value (Path);
       end if;
       for D in Slot loop
-         if Current.Disks (D).State /= Unused and then Paths (D) = Path then
+         if Current.Disks (D).State /= Unused and then Paths (D) = Short (Path)
+         then
             return D;
          end if;
       end loop;
@@ -242,21 +325,20 @@ package body Store is
 
    function Size_Of (Path : String) return Disk_Offset is
       Item : Disk_Files.File;
-      Ok   : Boolean;
    begin
-      Disk_Files.Open (Full_Path (Path), Item, Ok);
-      if not Ok then
-         raise Refused with "cannot open " & Path;
-      end if;
+      Open_Disk (Path, False, Item);
       return Result : constant Disk_Offset := Disk_Files.Size (Item) do
          Disk_Files.Close (Item);
       end return;
    end Size_Of;
 
-   function Pieces_In (Path : String; Piece_Blocks : Positive) return Natural
+   function Pieces_In
+     (Path : String; Piece_Blocks : Positive; Journal_Blocks : Natural)
+      return Natural
    is
       Blocks : constant Disk_Offset := Size_Of (Path) / Block_Bytes;
-      Meta   : constant := 2 * Meta_Bytes / Block_Bytes;
+      Meta   : constant Disk_Offset :=
+        2 * Meta_Bytes / Block_Bytes + Disk_Offset (Journal_Blocks);
    begin
       return
         (if Blocks < Meta then 0
@@ -271,20 +353,38 @@ package body Store is
       Found : Boolean;
       Uid   : U64;
    begin
-      Disk_Files.Open (Full_Path (Path), Item, Found);
-      if not Found then
-         raise Refused with "cannot open " & Path;
-      end if;
+      Open_Disk (Path, False, Item);
       Newest (Item, Uid, Found);
       Disk_Files.Close (Item);
       return Found;
    end Has_Metadata;
 
    procedure Check_Unclaimed (Path : String) is
+      Item  : Disk_Files.File;
+      Parts : Natural;
+      Free  : Boolean;
+      Blank : Boolean;
    begin
+      if Is_Device (Path) /= On_Devices then
+         raise Refused with "an array cannot mix files and whole disks";
+      end if;
       if Has_Metadata (Path) then
          raise Refused with Path & " belongs to array " & Name_Of (Scratch)
            & "; run: raid wipe " & Path;
+      end if;
+      if On_Devices then
+         Open_Disk (Path, False, Item);
+         Parts := Disk_Files.Partitions (Item);
+         Free := Disk_Files.Lock (Item, Short (Path));
+         Blank := Disk_Files.Blank (Item);
+         Disk_Files.Close (Item);
+         if Parts > 0 then
+            raise Refused with Path & " has partitions";
+         elsif not Free then
+            raise Refused with Path & " is in use";
+         elsif not Blank then
+            raise Refused with Path & " holds data that is not from an array";
+         end if;
       end if;
    end Check_Unclaimed;
 
@@ -307,10 +407,7 @@ package body Store is
       Item : Disk_Files.File;
       Ok   : Boolean;
    begin
-      Disk_Files.Open (Full_Path (Path), Item, Ok);
-      if not Ok then
-         raise Refused with "cannot open " & Path;
-      end if;
+      Open_Disk (Path, True, Item);
       Lock (Item, Path);
       Disk_Files.Erase_Meta (Item, Ok);
       Disk_Files.Close (Item);

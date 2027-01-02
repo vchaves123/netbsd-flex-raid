@@ -43,6 +43,8 @@ is
 
    --  Each disk keeps two copies of the metadata, one at each end.
    Meta_Bytes : constant := 524_288;
+   --  Kept free on real disks, for a journal.
+   Journal_Bytes : constant := 16 * 2 ** 20;
    type Meta_Buffer is array (0 .. Meta_Bytes - 1) of Byte;
    type Meta_Copy is mod 2;
 

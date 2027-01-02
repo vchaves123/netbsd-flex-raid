@@ -1,4 +1,4 @@
---  Simulator implementation: disks are files.
+--  Simulator implementation.
 with Disk_Files;
 
 package body Raid.IO is
@@ -18,13 +18,16 @@ package body Raid.IO is
         (Disk, Data'Address, Block_Bytes, Offset, False, Ok);
    end Write_Block;
 
+   --  Real disks only take whole sectors.
+   Sector : constant := 512;
+
    procedure Write_Meta
      (Disk : Slot; Copy : Meta_Copy; Data : Meta_Buffer; Length : Natural;
       Ok   : in out Boolean) is
    begin
       if Disk_Files.Attached (Disk) then
          Disk_Files.Tracked_Write
-           (Disk, Data'Address, Length,
+           (Disk, Data'Address, (Length + Sector - 1) / Sector * Sector,
             Disk_Files.Meta_Offset (Disk_Files.File_Of (Disk), Copy),
             True, Ok);
       else

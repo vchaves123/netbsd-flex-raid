@@ -12,7 +12,8 @@ package Commands is
    Help : constant String :=
      "usage: raid command [arguments] [--dir DIRECTORY]" & NL
      & "  create NAME --type mirror|raid5|raid6 [--spares N]" & NL
-     & "         [--max-width N] [--slack N] [--piece SIZE] [--yes] DISK..."
+     & "         [--max-width N] [--slack N] [--piece SIZE] [--size SIZE]" & NL
+     & "         [--yes] DISK..."
      & NL
      & "  status NAME" & NL
      & "  map NAME [--zone N] [--disks FIRST-LAST]" & NL
@@ -29,7 +30,8 @@ package Commands is
      & "  set NAME [--spares N] [--max-width N] [--yes]" & NL
      & "  resize NAME --size SIZE [--yes]" & NL
      & "  wipe DISK [--yes]" & NL
-     & "DISK is a file in DIRECTORY, or a disk number shown by status." & NL
+     & "DISK is a file in DIRECTORY, a whole disk such as sd1, or a disk number"
+     & NL & "shown by status." & NL
      & "Commands that move data also take --steps N, to stop early." & NL
      & "These and write take --crash-after N, to simulate a power loss during"
      & NL & "write number N. Continue with resume." & NL

@@ -58,6 +58,8 @@ package Raid.Tables is
       Name_Last    : Name_Length;
       Generation   : U64;
       Piece_Blocks : Positive;
+      --  Space kept for a journal on each disk, before the pieces.
+      Journal_Blocks : Natural;
       --  Pieces on each disk, slack included.
       Pieces       : Natural;
       Slack        : Natural;

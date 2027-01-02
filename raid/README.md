@@ -34,6 +34,20 @@ After `make`, run one group of tests with `sh tests/run.sh step3`.
 
 Run `raid` with no arguments for the full list of commands.
 
+## Use whole disks
+
+Instead of files, `create`, `add` and `replace` take whole disks, as root:
+
+    ./raid create data --type raid6 sd1 sd2 sd3 sd4 sd5 sd6
+
+It refuses disks that have partitions, are in use or hold other data. Blank
+them by hand if you are sure. Arrays are found by what is on the disks, so their
+names may change. A piece is 512 MiB, and 16 MiB of each disk are kept for a
+future journal.
+
+After a broken disk is swapped, the new one may get the same name. Use the number
+that `status` shows: `./raid replace data 3 sd4`.
+
 ## Use it as a disk
 
 This needs root and the corrected module in `../pud`. With an array named
@@ -71,7 +85,7 @@ the new file, or what was added to an old one. It happens on any disk:
 |---|---|
 | `core/` | The RAID itself. No run-time library, no I/O of its own |
 | `sim/` | Files as disks, simulated power loss, commands |
-| `tests/` | `test_core.adb` tests the tables; `step*.sh` test the program; `serve.sh` and `powerloss.sh` test it as a disk |
+| `tests/` | `test_core.adb` tests the tables; `step*.sh` test the program; `serve.sh` and `powerloss.sh` test it as a disk; `devices.sh` uses whole disks, and erases them |
 
 ## Limits
 

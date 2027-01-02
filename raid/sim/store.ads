@@ -1,4 +1,5 @@
---  Finds, loads and creates arrays made of files in one directory.
+--  Finds, loads and creates arrays. Their disks are files in one directory, or
+--  whole disks of this machine, named like sd1 or /dev/sd1.
 with Ada.Strings.Unbounded; use Ada.Strings.Unbounded;
 with Raid;                  use Raid;
 with Raid.Tables;
@@ -27,7 +28,11 @@ package Store is
    type Path_List is array (Slot) of Unbounded_String;
    Paths   : Path_List;
 
-   --  Load the array with this name. A disk that is absent or out of date is
+   --  The disks of the current array are whole disks, not files.
+   On_Devices : Boolean := False;
+   function Is_Device (Path : String) return Boolean;
+
+   --  Load the array with this name. Files come first, then whole disks. A disk that is absent or out of date is
    --  handled as failed.
    --  Write: prepare for changes, bringing late metadata up to date.
    procedure Load (Name : String; Write : Boolean);
@@ -35,7 +40,7 @@ package Store is
    --  Disks that Load did not find, although the metadata expects them.
    Missing : array (Slot) of Boolean := (others => False);
 
-   --  Open a file that will join the array as a new disk.
+   --  Open a disk that will join the array as a new disk.
    procedure Join (Disk : Slot; Path : String);
 
    --  The new disk of a finished replacement takes over number From. The old
@@ -50,11 +55,15 @@ package Store is
    --  Number of the disk with this file name, or with this number.
    function Find_Disk (Path : String) return Slot;
 
-   --  Largest number of pieces that fit in a file.
-   function Pieces_In (Path : String; Piece_Blocks : Positive) return Natural;
+   --  Largest number of pieces that fit in a disk.
+   function Pieces_In
+     (Path : String; Piece_Blocks : Positive; Journal_Blocks : Natural)
+      return Natural;
    function Size_Of (Path : String) return Disk_Offset;
 
-   --  Refuse unless the file exists and holds no array metadata.
+   --  Refuse unless the disk exists and may be used: a file without array
+   --  metadata, or a whole disk that is blank, without partitions and not in
+   --  use.
    procedure Check_Unclaimed (Path : String);
    function Array_Exists (Name : String) return Boolean;
 
