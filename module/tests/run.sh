@@ -227,21 +227,28 @@ dd if=/dev/rflex-t bs=64k count=1 of=first 2>/dev/null
 	for d in $A $B $C $D; do ends save $d $d; done
 ) > /dev/rflex-t
 detach
-# Wrong parity on the first stripe, after the tables and the journal area.
-dd if=/dev/urandom of=/dev/r${D}d bs=64k seek=264 count=1 2>/dev/null
-refuse ' 1 bad' "$RAID" check t --parity
-for d in $A $B $C $D; do ends load $d $d; done
+# The same power loss twice, with all disks and with one less. The parity of
+# the stripe that was being written is wrong, and the journal solves it.
+for lost in "" $A; do
+	dd if=/dev/urandom of=/dev/r${D}d bs=64k seek=264 count=1 2>/dev/null
+	refuse ' 1 bad' "$RAID" check t --parity
+	for d in $A $B $C $D; do ends load $d $d; done
+	[ -n "$lost" ] && ends clear $lost
+	attach
+	same "volume without '$lost'" "$want" "$(volume)"
+	detach
+	intact
+done
+# Written by the raid command, which does not use the journal.
+create raid5 0 80M $A $B $C $D
+refuse 'power loss' "$RAID" write t --all --crash-after 300
+ends save $A $A
 ends clear $A
 refuse 'unfinished' "$RAID" attach t
 ends load $A $A
 attach
-same "volume" "$want" "$(volume)"
 detach
 intact
-ends clear $A				# the recomputed parity is the right one
-attach
-same "volume without a disk" "$want" "$(volume)"
-detach
 
 start "a mirror used in two halves"
 free

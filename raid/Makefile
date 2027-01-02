@@ -5,7 +5,8 @@ GNAT_BIN?=	/usr/pkg/gcc14-gnat/bin
 RTS=		../hello_ada/rts
 ADC=		../hello_ada/gnat.adc
 CORE=		raid-layout raid-tables raid-metadata raid-parity raid-data raid-engine \
-		raid-assembly raid-volume
+		raid-assembly raid-volume \
+		raid-journal
 
 ADAFLAGS=	-O2 -gnat2022 -gnata -gnato -gnatwa -gnatwJ -gnatwe
 KFLAGS=		--RTS=${RTS} -gnatec=${ADC} -Icore -O2 -gnat2022 \
@@ -16,7 +17,7 @@ KFLAGS=		--RTS=${RTS} -gnatec=${ADC} -Icore -O2 -gnat2022 \
 GNATMAKE=	PATH=${GNAT_BIN}:$$PATH gnatmake -q -Icore -Isim -Itests \
 		-D build/obj
 
-.PHONY: all test kernel-check clean
+.PHONY: all test journal kernel-check clean
 
 all:
 	mkdir -p build/obj
@@ -32,7 +33,15 @@ test: all
 	    -largs build/pud_glue.o build/disk_glue.o \
 	    build/module_glue.o -lutil
 	build/test_core
+	${MAKE} journal
 	sh tests/run.sh
+
+# Power losses with disks in memory
+journal:
+	mkdir -p build/ram
+	PATH=${GNAT_BIN}:$$PATH gnatmake -q -Icore -Itests/ram -D build/ram \
+	    -o build/test_journal tests/ram/test_journal.adb -cargs ${ADAFLAGS}
+	build/test_journal
 
 kernel-check:
 	mkdir -p build/kernel

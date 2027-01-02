@@ -8,6 +8,7 @@ package body Raid.Assembly is
      (Count   : Natural;
       S       : in out Tables.State;
       Missing : out Natural;
+      Late    : out Disk_Flags;
       Result  : out Outcome)
    is
       --  Newest copy of the metadata of each disk.
@@ -37,6 +38,7 @@ package body Raid.Assembly is
       end Find;
    begin
       Missing := 0;
+      Late := (others => False);
       for Item in 0 .. Count - 1 loop
          for Copy in Meta_Copy loop
             Read_Meta (Item, Copy, Area.Meta, Ok);
@@ -98,6 +100,7 @@ package body Raid.Assembly is
                end if;
             end loop;
             Bind (Find (D), D);
+            Late (D) := Labels (Find (D)).Generation < S.Generation;
          elsif S.Disks (D).State = Failed then
             Missing := Missing + 1;
          end if;
@@ -107,7 +110,8 @@ package body Raid.Assembly is
          return;
       end if;
       for Id in 0 .. S.Zone_Limit - 1 loop
-         if S.Zones (Id).In_Use and then S.Zones (Id).Dirty
+         if not S.Journaled
+           and then S.Zones (Id).In_Use and then S.Zones (Id).Dirty
            and then S.Zones (Id).Kind /= Mirror
            and then Lost_Count (S.Zones (Id)) > 0
          then

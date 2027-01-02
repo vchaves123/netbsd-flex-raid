@@ -148,7 +148,8 @@ package body Commands is
       Largest : Natural := 0;
       Ok      : Boolean := True;
    begin
-      Parse (" --type --spares --max-width --slack --piece --size --yes --sync ");
+      Parse (" --type --spares --max-width --slack --piece --size --journal"
+             & " --yes --sync ");
       if Arguments.Is_Empty then
          raise Usage_Error with "expected an array name and its disks";
       elsif not Has ("--type") then
@@ -183,7 +184,9 @@ package body Commands is
       S.Piece_Blocks := Positive (Piece / Block_Bytes);
       --  Files are only for tests, and may be too small for a journal.
       S.Journal_Blocks :=
-        (if On_Devices then Journal_Bytes / Block_Bytes else 0);
+        Natural
+          (Size ("--journal", (if On_Devices then Journal_Bytes else 0))
+           / Block_Bytes);
       S.Slack := Number ("--slack", 2);
       S.Pieces := Natural'Last;
       for D in 0 .. Disks - 1 loop
@@ -197,6 +200,11 @@ package body Commands is
          end;
          S.Disks (D) := (Working, False, New_Uid);
       end loop;
+      if S.Journal_Blocks > 4096 then
+         raise Refused with "the journal takes at most 256M";
+      elsif S.Journal_Blocks in 1 .. 15 then
+         raise Refused with "the journal needs at least 1M";
+      end if;
       if S.Pieces > Max_Pieces then
          raise Refused with "the disks hold " & Image (S.Pieces)
            & " pieces, more than" & Max_Pieces'Image
@@ -316,6 +324,8 @@ package body Commands is
       if Id /= None then
          S.Zones (Id).Dirty := True;
       end if;
+      --  Written without the journal.
+      S.Journaled := False;
       Raid.Data.Commit (S, Ok);
    end Mark_Dirty;
 

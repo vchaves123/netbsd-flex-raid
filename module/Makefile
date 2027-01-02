@@ -10,7 +10,8 @@ SRCS=	flexraid_glue.c
 NOMAN=	1
 
 CORE_UNITS=	raid-layout raid-tables raid-metadata raid-parity raid-data \
-		raid-engine raid-assembly raid-volume
+		raid-engine raid-assembly raid-volume \
+		raid-journal
 OBJS+=		${CORE_UNITS:S,$,.o,} raid-memory.o raid-io.o flexraid_core.o
 
 # Kernel code must not use the red zone, FPU/SIMD registers or PIC.

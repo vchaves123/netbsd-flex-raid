@@ -2,8 +2,7 @@
 
 The RAID core of `raid/core` inside the NetBSD kernel, on whole disks. It shows the
 array as a disk that can be formatted and mounted. **Only for tests so far:** a
-power loss while a disk is missing can corrupt data until the journal exists, and
-a disk that fails in use is not replaced by the spare yet.
+disk that fails in use is not replaced by the spare yet.
 
 ## Build and use
 
@@ -23,10 +22,12 @@ an error while writing, nothing more is written until the array is attached agai
 
 Zones with writes in progress are marked on the disks. The marks are removed after
 five seconds without writes, and when the device is closed. After a power loss
-`attach` first makes the parity of marked zones right, which can take minutes.
+`attach` finishes the interrupted writes of RAID 5 and 6 with the journal, even if
+a disk was lost too. Mirrors have no journal: the two copies of marked zones are
+made equal again, which can take minutes.
 
 `attach` refuses an array when too many disks are missing, when a disk is missing
-and there are unfinished writes, or when its disks were used in two halves, each
+and there are unfinished writes that the journal does not cover, or when its disks were used in two halves, each
 without the other.
 
 ## Test

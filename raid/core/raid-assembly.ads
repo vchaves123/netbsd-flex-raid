@@ -15,9 +15,14 @@ package Raid.Assembly is
 
    subtype Candidate is Integer range 0 .. Max_Slots - 1;
 
+   type Disk_Flags is array (Slot) of Boolean;
+
    --  S gets the newest tables. Disks that are absent or late are lost.
    --  Bind is called for each disk in use.
    --  Missing counts them and those that failed before.
+   --  Late disks have the tables of one generation before, after a power loss.
+   --  Call Raid.Data.Refresh for them before anything else is written: the next
+   --  commit replaces the only good copy that they have.
    generic
       with procedure Read_Meta
         (Item : Candidate; Copy : Meta_Copy; Data : out Meta_Buffer;
@@ -27,6 +32,7 @@ package Raid.Assembly is
      (Count   : Natural;
       S       : in out Tables.State;
       Missing : out Natural;
+      Late    : out Disk_Flags;
       Result  : out Outcome)
      with Pre => Count <= Max_Slots;
 

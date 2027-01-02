@@ -20,6 +20,25 @@ package body Raid.IO is
         (Disk, Data'Address, Block_Bytes, Offset, False, Ok);
    end Write_Block;
 
+   --  Nothing is left for later here.
+
+   procedure Start_Read
+     (Disk : Slot; Offset : Disk_Offset; Data : out Block;
+      Ok   : in out Boolean) is
+   begin
+      Read_Block (Disk, Offset, Data, Ok);
+   end Start_Read;
+
+   procedure Start_Write
+     (Disk : Slot; Offset : Disk_Offset; Data : Byte_List;
+      Ok   : in out Boolean) is
+   begin
+      Disk_Files.Tracked_Write
+        (Disk, Data'Address, Data'Length, Offset, False, Ok);
+   end Start_Write;
+
+   procedure Wait (Ok : in out Boolean) is null;
+
    --  Real disks only take whole sectors.
    Sector : constant := 512;
 

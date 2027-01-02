@@ -36,42 +36,40 @@ Tested with simulated power losses while files were written and disks were
 added, removed, replaced, rebuilt or the array converted: no file reported as
 safe was lost, with and without an FFS log.
 
-Open problem: while a RAID 5 lacks a disk, a power loss during a write can
+Without a journal, while a RAID 5 lacks a disk, a power loss during a write can
 corrupt other files of the same stripe, even old ones. Seen in 1 of 160 simulated
 power losses without a spare, and in 2 of 180 with one, of which only 20 fell
-during the rebuild. RAID 6 can suffer it too, though the tests did not show it. Resync
-cannot help, because the lost block was only in the parity. The journal below
-closes this gap.
+during the rebuild. Resync cannot help, because the lost block was only in the
+parity. The journal below closes this gap.
 
 ## Journal area
-Every disk reserves 16 MiB for a journal, apart from the slack, which may be in
-use when the journal is needed. The space is reserved from the first version of
-the on-disk format for real disks; the journal itself comes later.
+**Done** in `Raid.Journal`. Each disk has 16 MiB for it, apart from the slack,
+which may be in use when the journal is needed. Arrays of files have none unless
+`create --journal SIZE` asks for it.
 
-RAID 5 and 6 use it for every write by default: a power loss may also take a
-disk with it, and then a healthy array has the same problem. An option limits it
-to stripes that lack a disk, for speed. A mirror does not need it.
+RAID 5 and 6 use it for every write: a power loss may also take a disk with it,
+and then a healthy array has the same problem. A mirror does not need it.
 
-Before writing to a stripe, save in the journal the XOR of the data blocks that
-will not change, and wait for the disk. For a small write it is the old parity
-XOR the old data. Only then write. After a power loss, the parity is computed
-again from that XOR and the blocks now on the disks.
+- Before writing to a stripe, the disk of its parity gets a copy of the sectors
+  that change: the new data and the new parity. RAID 6 does it on the disks of
+  both P and Q, because it may still lose one of them.
+- Writes that are waiting go together in a batch, with one wait for the disks.
+  Only then are the stripes written.
+- Batches take turns on two halves of the journal. After a power loss the last
+  two are written again, in order. The last one alone is not enough: it may have
+  reached the disks before the flush, while the stripes of the one before had not.
+- A record has a checksum, the generation of the tables and the number of its
+  batch. A batch that lacks a record on a disk that is present never began, and is
+  ignored.
+- The first idea, saving the XOR of the blocks that do not change, was dropped. It
+  depends on what is in the stripe, so it cannot be repeated for two batches.
+- Writes by `raid write` do not use it, and are marked so in the tables.
+- Cost measured on a RAID 5 of 4 virtual disks: 24 MB/s instead of 35 when
+  writing in sequence, and 28 s instead of 20 to copy `/usr/include`.
+- Later: an option that limits it to stripes that lack a disk, for speed.
 
-- A write to a missing block itself saves its new contents.
-- RAID 6 saves one block for P and one for Q, in two disks each, because it may
-  still lose another disk.
-- Entries have a checksum and a sequence number. An incomplete entry is ignored;
-  only the newest of each stripe counts.
-- With the option on, zones that never used the missing disk, or were already
-  rebuilt, do not use the journal.
-- With a spare, zones that receive writes are rebuilt first, but writes do not
-  wait for that.
-- To be detailed before coding: when a write changes several blocks of a stripe
-  and one of their disks is lost, the XOR is not enough for that block. Saving
-  the new blocks would be.
-
-Never go on in silence: when an array starts with unfinished writes, a missing
-disk and no journal entry to solve it, name the suspect zones and ask for
+Never go on in silence: when an array without a journal starts with unfinished
+writes and a missing disk, name the suspect zones and ask for
 confirmation. Now the simulator clears the mark without a warning.
 
 A RAID 6 that lacks one disk can name the exact stripes: the lost block computed
@@ -99,21 +97,43 @@ NetBSD finds new disks with `scsictl BUS scan any any` and lets one go with
   parity is right. On a normal shutdown the module waits for the writes, flushes
   the disks and clears all marks. Then a disk can be missing on the next start
   without any risk, even without the journal.
-- After a sudden stop only dirty zones are checked. Until the journal exists,
-  start once with all the disks before taking one out.
+- After a sudden stop the journal finishes the writes. Only dirty zones that it
+  does not cover are checked: mirrors, and arrays without a journal.
 - Record that a disk is missing before the first write without it. When it comes
   back late, the newer tables of the other disks keep it out.
 
 - A mirror of two disks started once with each alone: stop and ask which one is
   right, because each has writes that the other lacks. During the module work.
 - After step 5: `raid rejoin` takes back a disk of the same array without
-  `wipe`, and only the zones written while it was away are rebuilt. The latter
+  `wipe`, and only what was written while it was away is rebuilt. A second map,
+  one bit for each stripe and in use only while a disk is missing, says what. It
   helps only without a spare.
 
 ## Small writes
 Done in `Raid.Volume`. Reading only the old data and the old parity is enough: new parity = old parity
 XOR old data XOR new data. With 12 disks that is 2 reads instead of 12. When most
 of the stripe changes, reading the rest is cheaper; use whichever reads less.
+
+## Immediate creation
+Now `create` writes zeros to every zone before the array can be used, which takes
+hours on large disks. Agreed: a map with one bit for each stripe says whether it
+was ever written, and `create` writes only the tables and an empty map.
+
+- A stripe that was never written reads as zeros, without touching the disks.
+- The first write to a stripe writes all of it at once, in parallel: the new data,
+  zeros in the rest, and the parity. It needs no reads.
+- The bit is saved only after the stripe is safe, and before a flush is reported
+  as done. Otherwise data reported as safe could come back as zeros.
+- The map is a bitmap, 1 KiB for a zone of 512 MiB per disk. It has an
+  area of its own on each disk, 1 MiB between the tables and the journal, which
+  keeps 15 of its 16 MiB. Each disk holds the map of its own pieces, so a zone's
+  map survives the same losses as its data and moves with its pieces. Not in the
+  slack: that would block changes meanwhile.
+- The map is permanent. Zeroing the rest in the background is an option, off by
+  default.
+- Rebuilds and moves skip stripes that were never written.
+- Later, TRIM of whole stripes only has to clear their bits. Without it, stripes
+  of deleted files still count as written, and rebuilds get slower with time.
 
 ## Background work and response time
 Data moves in blocks of 64 KiB, but requests wait until the whole step ends: a
@@ -138,9 +158,8 @@ tests power losses without risk.
 1. The `raid` command accepts real disks, still without a module. **Done.**
 2. Module that only reads: finds the disks, shows the device, unloads cleanly.
    **Done** (`module/`).
-3. Writes: FFS on the device. **Done.**
-   **The journal is next**, before step 4. Until then the module is only for
-   tests.
+3. Writes: FFS on the device. **Done.** The journal too. **Next**, before step
+   4: immediate creation, then the pauses in background work, as described above.
 4. Disk errors: the disk leaves the array and the spare takes over.
 5. Online changes with the file system mounted.
 

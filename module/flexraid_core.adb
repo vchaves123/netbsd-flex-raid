@@ -14,6 +14,7 @@ package body Flexraid_Core is
 
    Tables       : State_Access;
    Missing_Here : Natural := 0;
+   Late         : Raid.Assembly.Disk_Flags := (others => False);
    --  A write failed.
    Broken       : Boolean := False;
 
@@ -69,7 +70,7 @@ package body Flexraid_Core is
    function Assemble (Count : int) return int is
       Result : Raid.Assembly.Outcome;
    begin
-      Assemble_Disks (Natural (Count), Tables.all, Missing_Here, Result);
+      Assemble_Disks (Natural (Count), Tables.all, Missing_Here, Late, Result);
       return Raid.Assembly.Outcome'Pos (Result);
    end Assemble;
 
@@ -88,8 +89,18 @@ package body Flexraid_Core is
 
    function Recover return int is
       Ok    : Boolean := True;
-      Found : Boolean := False;
+      Found : Boolean;
    begin
+      for D in Slot loop
+         if Late (D) then
+            Raid.Data.Refresh (Tables.all, D, Ok);
+         end if;
+      end loop;
+      Raid.Volume.Recover (Tables.all, Found, Ok);
+      if not Ok then
+         return EIO;
+      end if;
+      --  Zones that the journal does not cover, such as mirrors.
       for Id in 0 .. Tables.Zone_Limit - 1 loop
          if Tables.Zones (Id).In_Use and then Tables.Zones (Id).Dirty
            and then Raid.Tables.Lost_Count (Tables.Zones (Id)) = 0
@@ -119,23 +130,20 @@ package body Flexraid_Core is
       return (if Ok then 0 else EIO);
    end Read;
 
-   function Write
-     (Offset : Disk_Offset; Data : System.Address; Length : int) return int
-   is
-      Bytes : Byte_List (0 .. Natural (Length) - 1)
-        with Import, Address => Data;
+   function Batch_Limit return int is
+     (int (Raid.Volume.Batch_Limit (Tables.all)));
+
+   function Write_Batch (List : System.Address; Count : int) return int is
+      Requests : Raid.Volume.Request_List (0 .. Natural (Count) - 1)
+        with Import, Address => List;
+      Ok       : Boolean := not Broken;
    begin
-      if Broken then
-         return EIO;
-      end if;
-      declare
-         Ok : Boolean := True;
-      begin
-         Raid.Volume.Write (Tables.all, Offset, Bytes, Ok);
+      if Ok then
+         Raid.Volume.Write_Batch (Tables.all, Requests, Ok);
          Broken := not Ok;
-      end;
-      return (if Broken then EIO else 0);
-   end Write;
+      end if;
+      return (if Ok then 0 else EIO);
+   end Write_Batch;
 
    function Flush return int is
       Ok : Boolean := not Broken;

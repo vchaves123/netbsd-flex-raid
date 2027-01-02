@@ -64,14 +64,19 @@ package body Raid.Parity is
    end Compute;
 
    procedure Update
-     (Difference : Block; Index : Column; P, Q : in out Block)
+     (Difference : Block; Index : Column; P, Q : in out Block;
+      With_Q     : Boolean := True)
    is
       Factor : constant Byte := Power (Index);
    begin
       for W in Block'Range loop
          P (W) := P (W) xor Difference (W);
-         Q (W) := Q (W) xor Multiply (Difference (W), Factor);
       end loop;
+      if With_Q then
+         for W in Block'Range loop
+            Q (W) := Q (W) xor Multiply (Difference (W), Factor);
+         end loop;
+      end if;
    end Update;
 
    procedure Recover_With_P

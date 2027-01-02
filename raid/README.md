@@ -42,8 +42,8 @@ Instead of files, `create`, `add` and `replace` take whole disks, as root:
 
 It refuses disks that have partitions, are in use or hold other data. Blank
 them by hand if you are sure. Arrays are found by what is on the disks, so their
-names may change. A piece is 512 MiB, and 16 MiB of each disk are kept for a
-future journal.
+names may change. A piece is 512 MiB, and 16 MiB of each disk are kept for
+the journal (`--journal SIZE` changes it).
 
 After a broken disk is swapped, the new one may get the same name. Use the number
 that `status` shows: `./raid replace data 3 sd4`.
@@ -103,7 +103,8 @@ The same core runs in the kernel: see [`module/`](../module/README.md).
 - Writes and background work do not run at the same time. A write can happen
   between two steps, never during one. With pieces of 512 MiB a step can take
   minutes.
-- A power loss while writing to an array that already lost a disk may corrupt
+- Without a journal, which files only have with `create --journal 2M`, a power
+  loss while writing to an array that already lost a disk may corrupt
   other blocks of the stripe being written, even of files saved long before.
   `MEASURE=1 sh tests/powerloss.sh 60` shows it.
 - Flushes do not wait for the real disk unless `--sync` is given. The simulated

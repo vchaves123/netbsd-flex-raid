@@ -5,6 +5,7 @@ with Disk_Files;
 with Interfaces.C;
 with Raid.Data;
 with Raid.Metadata;
+with Raid.Volume;
 
 package body Store is
    use Raid.Tables;
@@ -224,7 +225,8 @@ package body Store is
         (Path : Interfaces.C.char_array) return Interfaces.C.int
         with Import, Convention => C, External_Name => "glue_connect";
 
-      Ok : Boolean := True;
+      Ok        : Boolean := True;
+      Recovered : Boolean;
    begin
       if Serving then
          if Name_Of (Current) /= Name then
@@ -276,6 +278,10 @@ package body Store is
                Raid.Data.Refresh (Current, D, Ok);
             end if;
          end loop;
+         Raid.Volume.Recover (Current, Recovered, Ok);
+         if Recovered then
+            Raid.Data.Commit (Current, Ok);
+         end if;
          Check_IO (Ok);
       end if;
    end Load;

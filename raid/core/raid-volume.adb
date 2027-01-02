@@ -1,5 +1,6 @@
 with Raid.Data;   use Raid.Data;
 with Raid.IO;
+with Raid.Journal;
 with Raid.Layout;
 with Raid.Memory; use Raid.Memory;
 with Raid.Parity;
@@ -46,6 +47,7 @@ package body Raid.Volume is
    begin
       Forget;
       Recorded := False;
+      Journal.Start;
    end Start;
 
    procedure Find
@@ -115,40 +117,78 @@ package body Raid.Volume is
       end loop;
    end Read;
 
-   --  Write to blocks First .. Last of the stripe that is held. The first
-   --  one starts at byte Inside. Data is what goes there.
-   procedure Write_Held
-     (S           : State;
-      First, Last : Column;
-      Inside      : Natural;
-      Data        : Byte_List;
-      Ok          : in out Boolean)
+   --  The part of a request that falls in one block.
+   type Part is record
+      Change  : Natural;
+      Index   : Column;
+      Request : Natural;
+      --  First byte in the request and in the block.
+      Start   : Natural;
+      Inside  : Natural;
+      Count   : Natural;
+   end record;
+   Most_Parts : constant := Journal.Max_Changes;
+
+   --  The batch being written. It is too large for the stack.
+   Parts    : array (0 .. Most_Parts - 1) of Part;
+   Changes  : Journal.Change_List;
+   Part_Count, Change_Count, Pool_Count : Natural := 0;
+
+   function Batch_Limit (S : State) return Positive is
+     (if S.Journal_Blocks = 0 then Most_Parts / 2
+      else Integer'Max (1, Journal.Batch_Blocks (S) / 2));
+
+   --  Read what is needed, apply the parts of change N, compute P and Q, and
+   --  leave the new blocks in the pool.
+   procedure Prepare (S : State; N : Natural; List : Request_List;
+                      Ok : in out Boolean)
    is
-      Z      : Zone renames S.Zones (Held_Zone);
+      C      : Journal.Change renames Changes (N);
+      Z      : Zone renames S.Zones (C.Zone);
       Count  : constant Positive := Layout.Data_Columns (Z.Kind, Z.Width);
       P_Lost : constant Boolean := Z.Members
-        (Layout.P_Column (Z.Kind, Z.Width, Held_Stripe)).Lost;
+        (Layout.P_Column (Z.Kind, Z.Width, C.Stripe)).Lost;
       Q_Lost : constant Boolean := Z.Kind /= Raid6
-        or else Z.Members (Layout.Q_Column (Z.Width, Held_Stripe)).Lost;
+        or else Z.Members (Layout.Q_Column (Z.Width, C.Stripe)).Lost;
 
       function Member_Of (I : Column) return Column is
-        (Layout.Data_Column (Z.Kind, Z.Width, Held_Stripe, I));
+        (Layout.Data_Column (Z.Kind, Z.Width, C.Stripe, I));
 
       procedure Get (Col : Column; Item : out Block) is
       begin
-         IO.Read_Block
+         IO.Start_Read
            (Z.Members (Col).Disk,
-            Block_Offset (S, Z.Members (Col), Held_Stripe), Item, Ok);
+            Block_Offset (S, Z.Members (Col), C.Stripe), Item, Ok);
       end Get;
 
-      --  Part of block I that is written.
-      procedure Extent (I : Column; From, Bytes : out Natural) is
+      procedure Keep (Item : Block; Number : out Natural) is
       begin
-         From := (if I = First then Inside else 0);
-         Bytes := Natural'Min
-           (Block_Bytes - From,
-            Inside + Data'Length - (I - First) * Block_Bytes - From);
-      end Extent;
+         Number := Pool_Count;
+         Area.Pool (Number) := Item;
+         Pool_Count := Pool_Count + 1;
+      end Keep;
+
+      --  The parts write the whole block, so its old contents do not matter.
+      Covered : Parity.Flag_List := (others => False);
+
+      procedure Find_Covered is
+         Done : Natural;
+      begin
+         for I in 0 .. Count - 1 loop
+            Done := 0;
+            if C.Touched (I) then
+               for K in 0 .. Part_Count - 1 loop
+                  if Parts (K).Change = N and then Parts (K).Index = I
+                    and then Parts (K).Inside <= Done
+                  then
+                     Done := Integer'Max
+                       (Done, Parts (K).Inside + Parts (K).Count);
+                  end if;
+               end loop;
+            end if;
+            Covered (I) := Done = Block_Bytes;
+         end loop;
+      end Find_Covered;
 
       --  Reads needed to update P and Q, and to compute them again. Each
       --  way is impossible when it needs a block that was lost.
@@ -157,22 +197,25 @@ package body Raid.Volume is
       Can_Update    : Boolean := True;
       Can_Compute   : Boolean := True;
       Update        : Boolean;
-      From, Bytes   : Natural;
-      Start         : Natural;
       Matches       : Boolean;
-      Changed       : Parity.Flag_List := (others => False);
    begin
+      if not Is_Held ((C.Zone, C.Stripe, 0)) then
+         Held_Zone := C.Zone;
+         Held_Stripe := C.Stripe;
+         Known := (others => False);
+         Known_P := False;
+         Known_Q := False;
+      end if;
+      Find_Covered;
       for I in 0 .. Count - 1 loop
          if not Known (I) then
-            Bytes := 0;
-            if I in First .. Last then
-               Extent (I, From, Bytes);
+            if C.Touched (I) then
                Update_Reads := Update_Reads + 1;
                if Z.Members (Member_Of (I)).Lost then
                   Can_Update := False;
                end if;
             end if;
-            if Bytes < Block_Bytes then
+            if not Covered (I) then
                Compute_Reads := Compute_Reads + 1;
                if Z.Members (Member_Of (I)).Lost then
                   Can_Compute := False;
@@ -188,53 +231,62 @@ package body Raid.Volume is
       end if;
 
       if not Can_Update and then not Can_Compute then
-         Read_Stripe (S, Held_Zone, Held_Stripe, Area.Held, Matches, Ok);
+         Read_Stripe (S, C.Zone, C.Stripe, Area.Held, Matches, Ok);
          Known := (others => True);
          Update := False;
       else
          Update := Can_Update
            and then (not Can_Compute or else Update_Reads < Compute_Reads);
          for I in 0 .. Count - 1 loop
-            if not Known (I) then
-               Bytes := 0;
-               if I in First .. Last then
-                  Extent (I, From, Bytes);
-               end if;
-               if (if Update then Bytes > 0 else Bytes < Block_Bytes) then
-                  Get (Member_Of (I), Area.Held.Data (I));
-                  Known (I) := True;
-               end if;
+            if not Known (I)
+              and then (if Update then C.Touched (I) else not Covered (I))
+            then
+               Get (Member_Of (I), Area.Held.Data (I));
+               Known (I) := True;
             end if;
          end loop;
          if Update and then not P_Lost and then not Known_P then
-            Get (Layout.P_Column (Z.Kind, Z.Width, Held_Stripe),
-                 Area.Held.P);
+            Get (Layout.P_Column (Z.Kind, Z.Width, C.Stripe), Area.Held.P);
          end if;
          if Update and then not Q_Lost and then not Known_Q then
-            Get (Layout.Q_Column (Z.Width, Held_Stripe), Area.Held.Q);
+            Get (Layout.Q_Column (Z.Width, C.Stripe), Area.Held.Q);
          end if;
+         IO.Wait (Ok);
       end if;
       if not Ok then
          return;
       end if;
 
-      for I in First .. Last loop
-         if Update then
-            Area.Delta_Block := Area.Held.Data (I);
-         end if;
-         Extent (I, From, Bytes);
-         Start := Data'First + (I - First) * Block_Bytes + From - Inside;
-         Set_Bytes (Area.Held.Data (I), From,
-                    Data (Start .. Start + Bytes - 1));
-         Known (I) := True;
-         Changed (I) := True;
-         if Update then
-            for W in Block'Range loop
-               Area.Delta_Block (W) :=
-                 Area.Delta_Block (W) xor Area.Held.Data (I) (W);
+      for I in 0 .. Count - 1 loop
+         if C.Touched (I) then
+            if Update then
+               Area.Delta_Block := Area.Held.Data (I);
+            end if;
+            for K in 0 .. Part_Count - 1 loop
+               if Parts (K).Change = N and then Parts (K).Index = I then
+                  declare
+                     R     : Request renames List (Parts (K).Request);
+                     Bytes : Byte_List (0 .. R.Length - 1)
+                       with Import, Address => R.Data;
+                  begin
+                     Set_Bytes
+                       (Area.Held.Data (I), Parts (K).Inside,
+                        Bytes (Parts (K).Start
+                               .. Parts (K).Start + Parts (K).Count - 1));
+                  end;
+               end if;
             end loop;
-            Parity.Update
-              (Area.Delta_Block, I, Area.Held.P, Area.Held.Q);
+            Known (I) := True;
+            if Update then
+               for W in Block'Range loop
+                  Area.Delta_Block (W) :=
+                    Area.Delta_Block (W) xor Area.Held.Data (I) (W);
+               end loop;
+               Parity.Update
+                 (Area.Delta_Block, I, Area.Held.P, Area.Held.Q,
+                  With_Q => not Q_Lost);
+            end if;
+            Keep (Area.Held.Data (I), C.Data (I));
          end if;
       end loop;
       if Update then
@@ -245,9 +297,139 @@ package body Raid.Volume is
          Known_P := True;
          Known_Q := True;
       end if;
-      Write_Blocks
-        (S, Held_Zone, Held_Stripe, Area.Held, Changed, Ok);
-   end Write_Held;
+      if not P_Lost then
+         Keep (Area.Held.P, C.P);
+      end if;
+      if not Q_Lost then
+         Keep (Area.Held.Q, C.Q);
+      end if;
+   end Prepare;
+
+   --  Write change N to its place.
+   procedure Store (S : State; N : Natural; Ok : in out Boolean) is
+      C : Journal.Change renames Changes (N);
+      Z : Zone renames S.Zones (C.Zone);
+
+      procedure Put (Col : Column; Number : Natural) is
+         M     : Member renames Z.Members (Col);
+         Bytes : Block_As_Bytes
+           with Import, Address => Area.Pool (Number)'Address;
+      begin
+         if not M.Lost then
+            IO.Start_Write
+              (M.Disk, Block_Offset (S, M, C.Stripe), Bytes, Ok);
+         end if;
+      end Put;
+   begin
+      for I in 0 .. Layout.Data_Columns (Z.Kind, Z.Width) - 1 loop
+         if C.Touched (I) then
+            Put (Layout.Data_Column (Z.Kind, Z.Width, C.Stripe, I),
+                 C.Data (I));
+         end if;
+      end loop;
+      Put (Layout.P_Column (Z.Kind, Z.Width, C.Stripe), C.P);
+      if Z.Kind = Raid6 then
+         Put (Layout.Q_Column (Z.Width, C.Stripe), C.Q);
+      end if;
+   end Store;
+
+   --  Split a request into parts, and group them by stripe.
+   procedure Split
+     (S : State; List : Request_List; Number : Natural; Ok : in out Boolean)
+   is
+      First  : Disk_Offset := List (Number).Offset;
+      Done   : Natural := 0;
+      Inside : Natural;
+      Count  : Natural;
+      Slice  : Any_Slice;
+      Block  : Natural;
+      Where  : Raid.Data.Place;
+      Target : Natural;
+   begin
+      while Done < List (Number).Length and then Ok loop
+         Find (S, First, Slice, Block, Where);
+         if Where.Zone = None or else Part_Count = Most_Parts then
+            Ok := False;
+            return;
+         end if;
+         if Slice = Single_Slice and then Block = Single_Number then
+            Single_Slice := None;
+         end if;
+         Inside := Natural (First mod Block_Bytes);
+         Count := Natural'Min
+           (List (Number).Length - Done, Block_Bytes - Inside);
+
+         Target := Change_Count;
+         for N in 0 .. Change_Count - 1 loop
+            if Changes (N).Zone = Where.Zone
+              and then Changes (N).Stripe = Where.Stripe
+            then
+               Target := N;
+            end if;
+         end loop;
+         if Target = Change_Count then
+            Changes (Target) :=
+              (Where.Zone, Where.Stripe, (others => False), Inside,
+               Inside + Count, (others => 0), 0, 0);
+            Change_Count := Change_Count + 1;
+         end if;
+         Changes (Target).Touched (Where.Index) := True;
+         Changes (Target).From :=
+           Natural'Min (Changes (Target).From, Inside);
+         Changes (Target).To :=
+           Natural'Max (Changes (Target).To, Inside + Count);
+         Parts (Part_Count) :=
+           (Target, Where.Index, Number, Done, Inside, Count);
+         Part_Count := Part_Count + 1;
+         Done := Done + Count;
+         First := First + Disk_Offset (Count);
+      end loop;
+   end Split;
+
+   procedure Write_Batch
+     (S : in out State; List : Request_List; Ok : in out Boolean)
+   is
+      Mark : Boolean := not Recorded;
+   begin
+      Part_Count := 0;
+      Change_Count := 0;
+      Pool_Count := 0;
+      for Number in List'Range loop
+         Split (S, List, Number, Ok);
+      end loop;
+      if not Ok then
+         return;
+      end if;
+
+      for N in 0 .. Change_Count - 1 loop
+         if not S.Zones (Changes (N).Zone).Dirty then
+            S.Zones (Changes (N).Zone).Dirty := True;
+            Mark := True;
+         end if;
+      end loop;
+      if Mark then
+         S.Journaled := Journal.Batch_Blocks (S) > 0;
+         Commit (S, Ok);
+         Recorded := Ok;
+      end if;
+      for N in 0 .. Change_Count - 1 loop
+         if Ok then
+            Prepare (S, N, List, Ok);
+         end if;
+      end loop;
+      if Ok and then S.Journaled then
+         Journal.Write (S, Changes, Change_Count, Ok);
+      end if;
+      if Ok then
+         for N in 0 .. Change_Count - 1 loop
+            Store (S, N, Ok);
+         end loop;
+         IO.Wait (Ok);
+      end if;
+      if not Ok then
+         Forget;
+      end if;
+   end Write_Batch;
 
    procedure Write
      (S      : in out State;
@@ -255,59 +437,34 @@ package body Raid.Volume is
       Data   : Byte_List;
       Ok     : in out Boolean)
    is
-      Length : constant Natural := Data'Length;
-      First  : Disk_Offset := Offset;
-      Done   : Natural := 0;
-      Inside : Natural;
-      Count  : Natural;
-      Slice  : Any_Slice;
-      Number : Natural;
-      Where  : Raid.Data.Place;
-      Blocks : Positive;
+      Done  : Natural := 0;
+      Count : Natural;
+      List  : Request_List (0 .. 0);
    begin
-      while Done < Length and then Ok loop
-         Find (S, First, Slice, Number, Where);
-         if Where.Zone = None then
-            Ok := False;
-            return;
-         end if;
-         --  As much as fits in this stripe and slice. The blocks of a slice
-         --  follow each other in the zone.
-         Inside := Natural (First mod Block_Bytes);
-         Blocks := Natural'Min
-           (Layout.Data_Columns
-              (S.Zones (Where.Zone).Kind, S.Zones (Where.Zone).Width)
-              - Where.Index,
-            S.Piece_Blocks - Number);
-         Count := Natural'Min
-           (Length - Done, Blocks * Block_Bytes - Inside);
-
-         if not Recorded or else not S.Zones (Where.Zone).Dirty then
-            S.Zones (Where.Zone).Dirty := True;
-            Commit (S, Ok);
-            Recorded := Ok;
-         end if;
-         if Ok then
-            if not Is_Held (Where) then
-               Held_Zone := Where.Zone;
-               Held_Stripe := Where.Stripe;
-               Known := (others => False);
-               Known_P := False;
-               Known_Q := False;
-            end if;
-            Single_Slice := None;
-            Write_Held
-              (S, Where.Index,
-               Where.Index + (Inside + Count - 1) / Block_Bytes, Inside,
-               Data (Done .. Done + Count - 1), Ok);
-         end if;
-         if not Ok then
-            Forget;
-         end if;
+      while Done < Data'Length and then Ok loop
+         Count := Natural'Min (Data'Length - Done, Block_Bytes);
+         List (0) :=
+           (Offset + Disk_Offset (Done), Count, Data (Done)'Address);
+         Write_Batch (S, List, Ok);
          Done := Done + Count;
-         First := First + Disk_Offset (Count);
       end loop;
    end Write;
+
+   procedure Recover
+     (S : in out State; Changed : out Boolean; Ok : in out Boolean) is
+   begin
+      Changed := S.Journaled
+        and then (for some Z of S.Zones => Z.In_Use and then Z.Dirty);
+      if Changed then
+         Journal.Recover (S, Ok);
+         for Id in 0 .. S.Zone_Limit - 1 loop
+            if Ok and then S.Zones (Id).Kind /= Mirror then
+               S.Zones (Id).Dirty := False;
+            end if;
+         end loop;
+         S.Journaled := not Ok;
+      end if;
+   end Recover;
 
    procedure Clear_Marks (S : in out State; Changed : out Boolean) is
    begin

@@ -127,6 +127,16 @@ intact_t
 ok status t
 has 'Type: +RAID 5'
 free
+
+start "zones stop growing at the maximum width"
+ok create t --type raid5 --spares 0 --max-width 6 --piece 16M --size 160M \
+    $A $B $C $D $E --yes
+ok write t --all
+ok add t $F $G $H --yes
+ok status t
+has '^Width: +6 \(5\+1\)'
+intact_t
+free
 denied 'no array named' status t
 echo "$CHECKS checks, $FAILURES failures"
 [ $FAILURES -eq 0 ]

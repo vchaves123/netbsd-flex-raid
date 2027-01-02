@@ -10,6 +10,12 @@ package body Raid.IO is
    function C_Write_Block
      (Disk : int; Offset : Disk_Offset; Data : System.Address) return int
      with Import, Convention => C, External_Name => "flex_write_block";
+   procedure C_Start
+     (Disk : int; Offset : Disk_Offset; Data : System.Address;
+      Length, Writing : int)
+     with Import, Convention => C, External_Name => "flex_start_io";
+   function C_Wait return int
+     with Import, Convention => C, External_Name => "flex_wait_io";
    function C_Write_Meta
      (Disk, Copy : int; Data : System.Address; Length : int) return int
      with Import, Convention => C, External_Name => "flex_write_meta";
@@ -34,6 +40,32 @@ package body Raid.IO is
          Ok := False;
       end if;
    end Write_Block;
+
+   procedure Start_Read
+     (Disk : Slot; Offset : Disk_Offset; Data : out Block;
+      Ok   : in out Boolean)
+   is
+      pragma Unreferenced (Ok);
+   begin
+      C_Start (int (Disk), Offset, Data'Address, Block_Bytes, 0);
+   end Start_Read;
+
+   procedure Start_Write
+     (Disk : Slot; Offset : Disk_Offset; Data : Byte_List;
+      Ok   : in out Boolean)
+   is
+      pragma Unreferenced (Ok);
+   begin
+      C_Start (int (Disk), Offset, Data'Address, Data'Length, 1);
+   end Start_Write;
+
+   --  Failures of what was started are reported here.
+   procedure Wait (Ok : in out Boolean) is
+   begin
+      if C_Wait /= 0 then
+         Ok := False;
+      end if;
+   end Wait;
 
    procedure Write_Meta
      (Disk : Slot; Copy : Meta_Copy; Data : Meta_Buffer; Length : Natural;

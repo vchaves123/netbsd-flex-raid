@@ -8,6 +8,14 @@ package Raid.Memory is
    --  A zone with a piece on the first disk that could move to the second.
    type Edges is array (Slot, Slot) of Any_Zone;
 
+   type Block_Pool is array (Natural range <>) of Block;
+
+   --  Blocks of a batch of writes: the data, and P and Q of each stripe.
+   Pool_Blocks : constant := 3 * 32;
+   --  The same batch in the journal, at most: two blocks for each block of
+   --  data, twice for RAID 6, and the headers.
+   Log_Blocks  : constant := 4 * 32 + 2;
+
    type Buffers is limited record
       Meta     : Meta_Buffer;
       --  P and Q as found on the disks.
@@ -22,6 +30,8 @@ package Raid.Memory is
       Held        : Raid.Data.Stripe;
       Single      : Block;
       Delta_Block : Block;
+      Pool        : Block_Pool (0 .. Pool_Blocks - 1);
+      Log         : Block_Pool (0 .. Log_Blocks - 1);
       --  Tables to try a plan on, or read from a disk while assembling.
       Trial    : Tables.State;
       Edge     : Edges;

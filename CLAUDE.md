@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project status: read first
 
-netbsd-flex-raid is a study project: a flexible software RAID for NetBSD with kernel code in Ada on top of a thin C layer. The `raid` program in `raid/` works with ordinary files or whole disks and can present the array as a real disk through pud(4). The kernel module in `module/` runs the same core on whole disks; no journal, disk failures or online changes there yet. `PLAN.md` holds the agreed decisions and the next step; where `docs/flexible-raid-architecture.pptx` differs, `PLAN.md` wins. Discuss new design decisions with the user before coding them.
+netbsd-flex-raid is a study project: a flexible software RAID for NetBSD with kernel code in Ada on top of a thin C layer. The `raid` program in `raid/` works with ordinary files or whole disks and can present the array as a real disk through pud(4). The kernel module in `module/` runs the same core on whole disks; no disk failures or online changes there yet. `PLAN.md` holds the agreed decisions and the next step; where `docs/flexible-raid-architecture.pptx` differs, `PLAN.md` wins. Discuss new design decisions with the user before coding them.
 
 `raid5ee/` is an early model that **does not match the design**; do not treat it as the base or the specification.
 
@@ -29,6 +29,7 @@ Simulator (in `raid/`; override `GNAT_BIN` for another toolchain location):
 
     make                       # build ./raid
     make test                  # all tests, several minutes
+    make journal               # power losses with disks in memory
     sh tests/run.sh step3      # one group of tests, after make
     make kernel-check          # compile core/ under kernel restrictions
     sh tests/devices.sh sd1 ... sd8   # whole disks; ERASES them
@@ -65,6 +66,7 @@ The `raid5ee/` tests are one program with no option to run a single test. There 
 - **Work loop:** `Raid.Engine.Next` picks the next action from the tables alone, `Execute` does its I/O into free space, `Apply` changes the tables, and `Raid.Data.Commit` makes it take effect. Resuming is just calling `Next` again, and `Plan` runs the same loop without I/O to refuse work that could not finish.
 - **Server:** `sim/server.adb` handles one pud request or one background step at a time; `sim/pud_glue.c` is its C side. Other `raid` commands find it by its socket and run inside it, so they must not assume a fresh process. `serve --cuts` saves copies of the disks as a power loss would leave them, without disturbing the kernel. It must never touch its own device, and must keep running while the device is open.
 - **Crash safety:** `Commit` flushes the data before writing metadata, alternating between two copies per disk. In-place writes mark the zone dirty first. `tests/step5.sh` cuts the power at many points; run it after touching this order.
+- **Journal:** `Raid.Journal` holds batches of RAID 5/6 writes; `Raid.Volume.Write_Batch` is the only user. Entries count only for the generation in which they were written, so `Commit` must follow `Recover`. After touching either, run `make journal`; `build/test_journal ARRAYS SEED` tries more. `raid write` does not use the journal and clears `Journaled`.
 
 ## Kernel module
 

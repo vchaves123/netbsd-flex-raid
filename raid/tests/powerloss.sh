@@ -139,26 +139,34 @@ scenario() {
 	[ $cuts -gt 3 ] || fail "$name: only $cuts power losses"
 	echo "    $name: $cuts power losses ($busy during a change), $lost bad"
 }
+# degraded: a RAID 5 that already lacks a disk, without a spare
+degraded() {
+	start degraded
+	disks 6 13312
+	ok create data --type raid5 --spares 0 --journal $JOURNAL \
+	    $(names 0 5) --yes
+	ok resize data --size 24M --yes
+	ok fail data disk2.img --yes
+}
 new() {					# new NAME TYPE
 	start "$1"
-	disks 9 11264			# 11 MiB each
-	ok create data --type "$2" --spares 1 $(names 0 6) --yes
+	disks 9 13312			# 13 MiB each
+	ok create data --type "$2" --spares 1 --journal $JOURNAL \
+	    $(names 0 6) --yes
 	ok resize data --size "${3:-12M}" --yes
 }
 
-# MEASURE=1: only count what known weaknesses lose. Losses are expected.
+# MEASURE=1: only count what known weaknesses lose. Losses are expected, unless
+# there is a journal: JOURNAL=2M.
 if [ -n "$MEASURE" ]; then
+	JOURNAL=${JOURNAL:-0}
 	export OLD PLAIN_FSYNC
 	LOG=yes
 	EVERY=20
 	OLD=50
 	new rebuild5 raid5 24M;	scenario "RAID 5 rebuilding" fail data disk3.img --yes
 	new rebuild6 raid6 24M;	scenario "RAID 6 rebuilding" fail data disk3.img --yes
-	start degraded
-	disks 6 11264
-	ok create data --type raid5 --spares 0 $(names 0 5) --yes
-	ok resize data --size 24M --yes
-	ok fail data disk2.img --yes
+	degraded
 	scenario "RAID 5 without a disk or spare"
 	OLD=0
 	EVERY=60
@@ -170,6 +178,7 @@ if [ -n "$MEASURE" ]; then
 	exit
 fi
 
+JOURNAL=${JOURNAL:-2M}
 for LOG in ${LOGS:-no yes}; do
 	echo "--- FFS with a log: $LOG"
 	EVERY=300
@@ -181,6 +190,14 @@ for LOG in ${LOGS:-no yes}; do
 	new convert raid5;	scenario "converting" convert data --type raid6 --yes
 	new mirror mirror;	scenario "mirror, removing" remove data disk4.img --yes
 	new fail raid6;		scenario "RAID 6 rebuilding" fail data disk3.img --yes
+	# the case that loses data without a journal: many more power losses
+	EVERY=20
+	LIMIT=$((LIMIT * 4))
+	OLD=50
+	export OLD
+	degraded;		scenario "RAID 5 without a disk or spare"
+	LIMIT=$((LIMIT / 4))
+	OLD=0
 done
 echo "$CHECKS checks, $FAILURES failures"
 [ $FAILURES -eq 0 ]

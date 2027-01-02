@@ -62,6 +62,8 @@ package Raid.Tables is
       Piece_Blocks : Positive;
       --  Space kept for a journal on each disk, before the pieces.
       Journal_Blocks : Natural;
+      --  The journal covers the writes of all dirty zones.
+      Journaled    : Boolean;
       --  Pieces on each disk, slack included.
       Pieces       : Natural;
       Slack        : Natural;

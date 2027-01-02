@@ -12,6 +12,19 @@ package Raid.IO is
    procedure Write_Block
      (Disk : Slot; Offset : Disk_Offset; Data : Block; Ok : in out Boolean);
 
+   --  The same, but they may return before the end: the data must stay where
+   --  it is until Wait. Start_Write takes any number of whole sectors.
+   procedure Start_Read
+     (Disk : Slot; Offset : Disk_Offset; Data : out Block;
+      Ok   : in out Boolean);
+   procedure Start_Write
+     (Disk : Slot; Offset : Disk_Offset; Data : Byte_List;
+      Ok   : in out Boolean);
+
+   --  Wait for everything that was started. Ok is set to False when any of
+   --  it failed.
+   procedure Wait (Ok : in out Boolean);
+
    procedure Write_Meta
      (Disk : Slot; Copy : Meta_Copy; Data : Meta_Buffer; Length : Natural;
       Ok   : in out Boolean);

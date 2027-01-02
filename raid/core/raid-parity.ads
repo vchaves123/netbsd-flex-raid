@@ -13,7 +13,8 @@ is
 
    --  Data block number Index changed by Difference (old XOR new).
    procedure Update
-     (Difference : Block; Index : Column; P, Q : in out Block);
+     (Difference : Block; Index : Column; P, Q : in out Block;
+      With_Q     : Boolean := True);
 
    --  Recompute the lost data blocks. Each case needs its parity blocks.
    procedure Recover_With_P
