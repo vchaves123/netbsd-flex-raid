@@ -34,7 +34,8 @@ Without partitions, `newfs -I -O 2 /dev/rflex-data` takes the whole volume.
   each disk (10 MB/s) and more when nobody uses the array.
 - After too many failures nothing more is written until the array is attached
   again.
-- Other changes need `detach` first.
+- `add`, `remove`, `convert`, `set` and `resize` work as well, with the file system
+  mounted. Only a smaller volume needs the device closed.
 
 Zones with writes in progress are marked on the disks. The marks are removed after
 five seconds without writes, and when the device is closed. After a power loss

@@ -204,7 +204,13 @@ tests power losses without risk.
 3. Writes: FFS on the device, the journal, immediate creation, large disks, pauses
    in background work and the disk interface. **Done.**
 4. Disk errors: the disk leaves the array and the spare takes over. **Done.**
-5. **Next:** online changes with the file system mounted.
+5. Online changes with the file system mounted: add, remove, convert, set and a
+   larger volume. **Done.** The command shows the change and sends it; the module
+   checks all of it again. The disk `flex0` gets its new size by itself at the end.
+   A smaller volume still needs the device closed.
+
+**Next**, from the sections above: `raid rejoin`, changing the journal of an array,
+TRIM, and reading several stripes ahead.
 
 The first version has one array and handles one request at a time. The core stays
 the same; a thin C layer does the disk access and the device, a kernel thread

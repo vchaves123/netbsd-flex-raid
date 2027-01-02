@@ -21,6 +21,8 @@ int	module_status(const char *, struct flex_status *);
 int	module_fail(const char *, int);
 int	module_replace(const char *, int, const char *, uint64_t);
 int	module_rate(const char *, uint64_t, uint64_t);
+int	module_change(const char *, struct flex_change *);
+int	module_join(struct flex_change *, const char *, uint64_t);
 
 /* Keep a node left by an earlier run. Never touch anything else. */
 static bool
@@ -85,24 +87,54 @@ module_fail(const char *name, int disk)
 	return request(FLEXIOC_FAIL, &ff);
 }
 
-/* Path: as /dev/sd1. */
+/* The block device of a whole disk such as /dev/sd1. */
+static int
+block_path(const char *path, char *block, size_t size)
+{
+	char raw[PATH_MAX];
+	int fd;
+
+	if ((fd = opendisk(path, O_RDONLY, raw, sizeof(raw), 0)) == -1)
+		return errno;
+	close(fd);
+	if (strncmp(raw, "/dev/r", 6) != 0 || strlen(raw) > size)
+		return EINVAL;
+	strlcpy(block, "/dev/", size);
+	strlcat(block, raw + 6, size);
+	return 0;
+}
+
+int
+module_join(struct flex_change *fc, const char *path, uint64_t uid)
+{
+	int error;
+
+	error = block_path(path, fc->fc_disk[fc->fc_joining],
+	    sizeof(fc->fc_disk[0]));
+	if (error == 0)
+		fc->fc_uid[fc->fc_joining++] = uid;
+	return error;
+}
+
+int
+module_change(const char *name, struct flex_change *fc)
+{
+
+	strlcpy(fc->fc_name, name, sizeof(fc->fc_name));
+	return request(FLEXIOC_CHANGE, fc);
+}
+
 int
 module_replace(const char *name, int old, const char *path, uint64_t uid)
 {
 	struct flex_replace fr;
-	char raw[PATH_MAX];
-	int fd;
+	int error;
 
 	memset(&fr, 0, sizeof(fr));
 	strlcpy(fr.fr_name, name, sizeof(fr.fr_name));
-	if ((fd = opendisk(path, O_RDONLY, raw, sizeof(raw), 0)) == -1)
-		return errno;
-	close(fd);
-	if (strncmp(raw, "/dev/r", 6) != 0 ||
-	    strlen(raw) > sizeof(fr.fr_disk))
-		return EINVAL;
-	strlcpy(fr.fr_disk, "/dev/", sizeof(fr.fr_disk));
-	strlcat(fr.fr_disk, raw + 6, sizeof(fr.fr_disk));
+	error = block_path(path, fr.fr_disk, sizeof(fr.fr_disk));
+	if (error != 0)
+		return error;
 	fr.fr_old = old;
 	fr.fr_uid = uid;
 	return request(FLEXIOC_REPLACE, &fr);

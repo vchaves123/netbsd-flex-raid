@@ -3,7 +3,7 @@ with GNAT.OS_Lib;
 with Interfaces.C;          use Interfaces.C;
 with System;
 with Raid.Metadata;
-with Store;
+with Raid.Tables;             use Raid.Tables;
 
 package body In_Module is
 
@@ -33,6 +33,30 @@ package body In_Module is
      with Import, Convention => C, External_Name => "module_replace";
    function C_Rate (Name : char_array; Least, Most : Disk_Offset) return int
      with Import, Convention => C, External_Name => "module_rate";
+
+   --  struct flex_change
+   type Uid_List is array (Slot) of U64 with Convention => C;
+   type Number_List is array (Slot) of int with Convention => C;
+   type Flex_Change is record
+      Uids    : Uid_List := (others => 0);
+      Leaving : Number_List := (others => 0);
+      Kind    : int := 0;
+      Spares  : int := 0;
+      Cap     : int := 0;
+      Slices  : int := 0;
+      Shrink  : int := 0;
+      Joining : int := 0;
+      Name    : char_array (0 .. 39) := (others => nul);
+      Disks   : Path_List := (others => (others => nul));
+   end record
+     with Convention => C;
+
+   function C_Join
+     (Change : in out Flex_Change; Path : char_array; Uid : U64) return int
+     with Import, Convention => C, External_Name => "module_join";
+   function C_Change
+     (Name : char_array; Change : in out Flex_Change) return int
+     with Import, Convention => C, External_Name => "module_change";
 
    --  The metadata is too large for the stack.
    type Buffer_Access is access Meta_Buffer;
@@ -114,6 +138,40 @@ package body In_Module is
              Io   => "the array has lost data",
              None => "no such disk");
    end Replace;
+
+   procedure Change
+     (Name : String; Joining : Store.Path_List; Shrink : Boolean)
+   is
+      S      : State renames Store.Current;
+      Wanted : Flex_Change;
+      Error  : int;
+   begin
+      Wanted.Kind := Raid_Kind'Pos (S.Target.Kind);
+      Wanted.Spares := int (S.Target.Spares);
+      Wanted.Cap := int (S.Target.Cap);
+      Wanted.Slices := int (S.Target.Slices);
+      Wanted.Shrink := Boolean'Pos (Shrink);
+      for D in Slot loop
+         Wanted.Leaving (D) := Boolean'Pos (S.Disks (D).Leaving);
+         if Joining (D) /= "" then
+            Error := C_Join
+              (Wanted, To_C (To_String (Joining (D))), S.Disks (D).Uid);
+            if Error /= 0 then
+               raise Store.Refused with To_String (Joining (D)) & ": "
+                 & GNAT.OS_Lib.Errno_Message (Err => Integer (Error));
+            end if;
+         end if;
+      end loop;
+      Error := C_Change (To_C (Name), Wanted);
+      if Error = 28 then
+         raise Store.Refused with "there is not enough free space";
+      end if;
+      Check (Error,
+             Busy => (if Shrink
+                      then "the device is in use; unmount it first"
+                      else "other work is in progress, or a disk is in use"),
+             Io   => "the array has lost data", None => "no such disk");
+   end Change;
 
    procedure Set_Rate (Name : String; Least, Most : Disk_Offset) is
    begin

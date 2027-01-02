@@ -90,7 +90,7 @@ settle() {				# wait for the background work
 	CHECKS=$((CHECKS + 1))
 	tries=0
 	while "$RAID" status t > out 2>&1 &&
-	    grep -q '^State:.*\(BUILDING\|PLACING\|CHECKING\)' out; do
+	    grep -q '^State:.*\(BUILDING\|ORGANIZING\|PLACING\|CHECKING\)' out; do
 		tries=$((tries + 1))
 		[ $tries -gt 240 ] && { fail "the work never ends"; return; }
 		sleep 0.5
@@ -367,6 +367,84 @@ run "$RAID" rate t --max 0
 settle
 state ok
 same "volume, rebuilt" "$want" "$(volume)"
+detach
+intact
+
+start "changes with a file system in use"
+churn() {				# write files until told to stop
+	while [ ! -f "$WORK/stop" ]; do
+		rm -rf "$M/churn"
+		mkdir "$M/churn" && cp "$SOURCE"/*.h "$M/churn/" || break
+	done > churn.out 2>&1
+}
+change() {				# change WHAT...: a command, to its end
+	run "$RAID" "$@" --yes
+	settle
+	state ok
+	files
+}
+create raid5 0 400M $A $B $C
+attach
+run newfs -I -O 2 /dev/rflex-t
+run mount -t ffs -o log /dev/flex-t "$M"
+copy 1
+rm -f "$WORK/stop"
+churn &
+writer=$!
+change add t $D $E --spares 1
+has '^Width: +4'
+change convert t --type raid6
+has '^Type: +RAID 6'
+change add t $F $G
+change set t --max-width 5
+has '^Width: +5'
+change remove t $A
+CHECKS=$((CHECKS + 1))
+grep -q "^0 " out && fail "$A is still there"
+refuse 'in use' "$RAID" wipe $B --yes
+change convert t --type mirror
+change convert t --type raid5
+change resize t --size 600M
+has '^Capacity: +608 MiB'
+refuse 'in use' "$RAID" resize t --size 500M --yes
+# a disk dies in the middle of a change
+run "$RAID" rate t --max 20
+run "$RAID" convert t --type raid6 --yes
+refuse 'in progress' "$RAID" set t --max-width 4 --yes
+sleep 1
+run "$WORK/break" t 3
+run "$RAID" rate t --max 0
+settle
+state ok
+files
+refuse 'replace it first' "$RAID" convert t --type raid5 --yes
+run "$RAID" wipe $A --yes
+change replace t 3 $A
+# the array goes away in the middle of a change
+touch "$WORK/stop"
+wait $writer
+rm "$WORK/stop"
+run umount "$M"
+want=$(volume)
+run "$RAID" rate t --max 20
+run "$RAID" convert t --type raid5 --yes
+for i in 1 2 3; do
+	sleep 1
+	detach
+	attach
+	run "$RAID" rate t --max 20
+done
+same "volume, half converted" "$want" "$(volume)"
+run "$RAID" rate t --max 0
+settle
+state ok
+same "volume, converted" "$want" "$(volume)"
+run fsck_ffs -f -n /dev/rflex-t
+CHECKS=$((CHECKS + 1))
+grep -q "UNEXPECTED\|INCONSISTENCY\|BAD" out && fail "fsck: $(cat out)"
+# smaller again, and the system sees it
+run "$RAID" resize t --size 400M --yes
+same "a smaller volume" "$((400 * 1048576))" "$(volume_bytes)"
 detach
 intact
 

@@ -42,8 +42,8 @@ package Commands is
      & "These and write take --crash-after N, to simulate a power loss during"
      & NL & "write number N. Continue with resume." & NL
      & "attach gives an array of whole disks to the kernel module, which makes it"
-     & NL & "a disk, flex0, also called /dev/flex-NAME. Then status, map, fail, replace"
-     & NL & "and rate work while it is in use. rate sets the speed of the background"
+     & NL & "a disk, flex0, also called /dev/flex-NAME. All commands but check,"
+     & NL & "write, wipe and resume work while it is in use. rate sets the speed of the background"
      & NL & "work on each disk: the minimum even when the array is busy (10), and the"
      & NL & "maximum (0: no limit)." & NL
      & "serve makes the array a disk, /dev/flex-NAME. It needs root and the pud"

@@ -14,6 +14,7 @@ package body Flexraid_Core is
    EIO    : constant := 5;
    EBUSY  : constant := 16;
    EINVAL : constant := 22;
+   ENOSPC : constant := 28;
 
    use type Raid.Tables.Disk_State;
 
@@ -198,6 +199,62 @@ package body Flexraid_Core is
         (Tables.all, Slot (Old), Slot (New_Slot), Uid, Ok);
       return Result (Ok);
    end Replace;
+
+   function Change (Request : System.Address) return int is
+      --  The part of struct flex_change before the paths.
+      type Number_List is array (Slot) of int with Convention => C;
+      type C_Request is record
+         Uids    : Raid.Service.Uid_List;
+         Leaving : Number_List;
+         Kind    : int;
+         Spares  : int;
+         Cap     : int;
+         Slices  : int;
+         Shrink  : int;
+         Joining : int;
+      end record
+        with Convention => C;
+      From   : C_Request with Import, Address => Request;
+      Wanted : Raid.Service.Change_Request;
+      Slots  : Raid.Service.Slot_List;
+      Answer : Raid.Service.Change_Answer;
+      Ok     : Boolean := True;
+   begin
+      if From.Kind not in 0 .. Raid_Kind'Pos (Raid_Kind'Last)
+        or else From.Spares < 0 or else From.Cap < 0 or else From.Slices < 0
+        or else From.Joining not in 0 .. int (Slot'Last)
+      then
+         return EINVAL;
+      end if;
+      Wanted.Kind := Raid_Kind'Val (From.Kind);
+      Wanted.Spares := Natural (From.Spares);
+      Wanted.Cap := Natural (From.Cap);
+      Wanted.Slices := Natural (From.Slices);
+      Wanted.Shrink := From.Shrink /= 0;
+      Wanted.Joining := Natural (From.Joining);
+      for D in Slot loop
+         Wanted.Leaving (D) := From.Leaving (D) /= 0;
+         Wanted.Uids (D) := From.Uids (D);
+      end loop;
+      Raid.Service.Prepare_Change (Tables.all, Wanted, Slots, Answer);
+      case Answer is
+         when Raid.Service.Change_Accepted =>
+            null;
+         when Raid.Service.Change_Busy =>
+            return EBUSY;
+         when Raid.Service.Change_Invalid =>
+            return EINVAL;
+         when Raid.Service.Change_No_Room =>
+            return ENOSPC;
+         when Raid.Service.Change_Lost_Data =>
+            return EIO;
+      end case;
+      for I in 0 .. Wanted.Joining - 1 loop
+         C_Bind (int (I), int (Slots (I)));
+      end loop;
+      Raid.Service.Record_Change (Tables.all, Ok);
+      return Result (Ok);
+   end Change;
 
    function Tables_Image (Data : System.Address) return int is
       Buffer : Meta_Buffer with Import, Address => Data;

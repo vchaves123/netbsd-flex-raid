@@ -77,6 +77,12 @@ package Flexraid_Core is
    function Replace (Old, New_Slot : int; Uid : Raid.U64) return int
      with Export, Convention => C, External_Name => "flex_core_replace";
 
+   --  A new shape for the array: see Raid.Service.Prepare_Change. Request is
+   --  struct flex_change in C. Each disk that joins is given to flex_bind.
+   --  ENOSPC when the volume does not fit, or there is no room for the work.
+   function Change (Request : System.Address) return int
+     with Export, Convention => C, External_Name => "flex_core_change";
+
    --  The tables, as they are written to the disks. Data has room for
    --  Meta_Bytes. Returns the length.
    function Tables_Image (Data : System.Address) return int

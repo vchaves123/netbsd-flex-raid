@@ -302,6 +302,133 @@ package body Raid.Service is
       Save (S, Ok);
    end Begin_Replace;
 
+   procedure Prepare_Change
+     (S : in out State; Request : Change_Request;
+      Slots : out Slot_List; Answer : out Change_Answer)
+   is
+      Old_Disks : constant Disk_Table := S.Disks;
+      Old       : constant Settings := S.Current;
+      New_Shape : Settings := Old;
+      Disks     : Natural;
+      Todo      : Summary;
+      Same      : Boolean;
+
+      procedure Refuse (Why : Change_Answer) is
+      begin
+         S.Disks := Old_Disks;
+         S.Reorganizing := False;
+         S.Target := Old;
+         Answer := Why;
+      end Refuse;
+   begin
+      Slots := (others => None);
+      if Stopped or else Any_Dead (S) then
+         Answer := Change_Lost_Data;
+         return;
+      elsif Failed_Count (S) > 0 or else S.Reorganizing or else S.Rebalance
+        or else S.Swap_From /= None
+      then
+         Answer := Change_Busy;
+         return;
+      elsif Request.Slices not in 1 .. Slice_Count'Last
+        or else Request.Spares > 3
+        or else Request.Cap not in Layout.Min_Width (Request.Kind) .. Max_Disks
+        or else Request.Joining > Max_Disks
+      then
+         Answer := Change_Invalid;
+         return;
+      end if;
+
+      Same := Request.Joining = 0 and then Request.Kind = Old.Kind
+        and then Request.Spares = Old.Spares and then Request.Cap = Old.Cap
+        and then not (for some Flag of Request.Leaving => Flag);
+      if Request.Slices < Old.Slices then
+         if not Same then
+            Answer := Change_No_Room;
+         elsif not Request.Shrink then
+            Answer := Change_Busy;
+         else
+            for I in Request.Slices .. Old.Slices - 1 loop
+               Drop_Slice (S, I);
+            end loop;
+            S.Current.Slices := Request.Slices;
+            S.Target := S.Current;
+            Volume.Forget;
+            Answer := Change_Accepted;
+         end if;
+         return;
+      end if;
+
+      for D in Slot loop
+         if Request.Leaving (D) then
+            if S.Disks (D).State /= Working then
+               Refuse (Change_Invalid);
+               return;
+            end if;
+            S.Disks (D).Leaving := True;
+         end if;
+      end loop;
+      for I in 0 .. Request.Joining - 1 loop
+         if Request.Uids (I) = 0
+           or else (for some D of S.Disks =>
+                      D.State /= Unused and then D.Uid = Request.Uids (I))
+         then
+            Refuse (Change_Invalid);
+            return;
+         end if;
+         for D in Slot loop
+            if Slots (I) = None and then S.Disks (D).State = Unused then
+               Slots (I) := D;
+            end if;
+         end loop;
+         if Slots (I) = None then
+            Refuse (Change_Invalid);
+            return;
+         end if;
+         S.Disks (Slots (I)) := (Working, False, Request.Uids (I));
+      end loop;
+
+      Disks := Disk_Count (S);
+      if Disks > Max_Disks
+        or else Disks < Layout.Min_Width (Request.Kind) + Request.Spares
+      then
+         Refuse (Change_Invalid);
+         return;
+      end if;
+      New_Shape.Kind := Request.Kind;
+      New_Shape.Spares := Request.Spares;
+      New_Shape.Cap := Request.Cap;
+      New_Shape.Slices := Request.Slices;
+      New_Shape.Width := Layout.Array_Width
+        (Request.Kind, Disks, Request.Spares, Request.Cap);
+      if Request.Slices > Layout.Capacity
+        (Request.Kind, Disks, Request.Spares, S.Pieces - S.Slack,
+         New_Shape.Width)
+      then
+         Refuse (Change_No_Room);
+         return;
+      end if;
+      S.Target := New_Shape;
+      S.Reorganizing := True;
+      Plan (S, Todo);
+      if not Todo.Feasible then
+         Refuse (Change_No_Room);
+         return;
+      end if;
+      S.Steps_Done := 0;
+      for D of Slots loop
+         if D /= None then
+            Repairs (D) := 0;
+         end if;
+      end loop;
+      Answer := Change_Accepted;
+   end Prepare_Change;
+
+   procedure Record_Change (S : in out State; Ok : in out Boolean) is
+   begin
+      Save (S, Ok);
+   end Record_Change;
+
    function Disk_Size (S : State) return Disk_Offset is
      (Data.Block_Offset (S, (0, 0, False, None), 0)
       + Disk_Offset (S.Pieces) * Disk_Offset (S.Piece_Blocks) * Block_Bytes

@@ -733,6 +733,36 @@ package body Commands is
         (S.Current.Kind, Disk_Count (S), S.Current.Spares,
          S.Pieces - S.Slack, S.Current.Width));
 
+   --  The array is in the kernel module, which does the work. Joining has the
+   --  new disks.
+   Attached : Boolean := False;
+   Joining  : Path_List;
+
+   procedure Load_To_Change is
+   begin
+      Joining := (others => Ada.Strings.Unbounded.Null_Unbounded_String);
+      Attached := In_Module.Load (Arg (1));
+      if not Attached then
+         Load (Arg (1), Write => not Previewing);
+      end if;
+   end Load_To_Change;
+
+   procedure Start_Work (Shrink : Boolean := False) is
+   begin
+      if not Attached then
+         Do_Work;
+         return;
+      end if;
+      if Has ("--steps") or else Has ("--crash-after") then
+         raise Refused with "--steps and --crash-after do not work while the "
+           & "array is attached";
+      end if;
+      In_Module.Change (Arg (1), Joining, Shrink);
+      Put_Line (if Shrink then "Done."
+                else "The work goes on in the background; see: raid status "
+                     & Arg (1));
+   end Start_Work;
+
    --  Conditions to start any change of shape.
    procedure Check_Ready is
    begin
@@ -742,7 +772,8 @@ package body Commands is
          raise Refused with "a disk has failed; replace it first";
       elsif S.Reorganizing or else S.Swap_From /= None or else S.Rebalance
       then
-         raise Refused with "other work is in progress; run: raid resume "
+         raise Refused with "other work is in progress; "
+           & (if Attached then "see: raid status " else "run: raid resume ")
            & Arg (1);
       end if;
    end Check_Ready;
@@ -844,7 +875,7 @@ package body Commands is
          raise Usage_Error with "expected an array name and its new disks";
       end if;
       Check_Repeated (2);
-      Load (Arg (1), Write => not Previewing);
+      Load_To_Change;
       Check_Ready;
       Before := Disk_Count (S);
       Room := Capacity_Now;
@@ -860,11 +891,16 @@ package body Commands is
             end if;
          end loop;
          S.Disks (Target) := (Working, False, New_Uid);
-         Join (Target, Arg (I));
+         if Attached then
+            Joining (Target) :=
+              Ada.Strings.Unbounded.To_Unbounded_String (Arg (I));
+         else
+            Join (Target, Arg (I));
+         end if;
       end loop;
       Reorganize (S.Current.Kind, Number ("--spares", S.Current.Spares),
                   S.Current.Cap, Before, Room);
-      Do_Work;
+      Start_Work;
    end Add;
 
    procedure Remove is
@@ -876,7 +912,7 @@ package body Commands is
          raise Usage_Error with "expected an array name and the disks to "
            & "remove";
       end if;
-      Load (Arg (1), Write => not Previewing);
+      Load_To_Change;
       Check_Ready;
       Before := Disk_Count (S);
       Room := Capacity_Now;
@@ -889,7 +925,7 @@ package body Commands is
       end loop;
       Reorganize (S.Current.Kind, S.Current.Spares, S.Current.Cap, Before,
                   Room);
-      Do_Work;
+      Start_Work;
    end Remove;
 
    procedure Convert is
@@ -899,7 +935,7 @@ package body Commands is
       if not Has ("--type") then
          raise Usage_Error with "--type is required: mirror, raid5 or raid6";
       end if;
-      Load (Arg (1), Write => not Previewing);
+      Load_To_Change;
       Check_Ready;
       if Options.Kind ("--type") = S.Current.Kind then
          raise Refused with "the array is already "
@@ -907,7 +943,7 @@ package body Commands is
       end if;
       Reorganize (Options.Kind ("--type"), S.Current.Spares, S.Current.Cap,
                   Disk_Count (S), Capacity_Now);
-      Do_Work;
+      Start_Work;
    end Convert;
 
    procedure Set is
@@ -917,12 +953,12 @@ package body Commands is
       if not Has ("--spares") and then not Has ("--max-width") then
          raise Usage_Error with "use --spares or --max-width";
       end if;
-      Load (Arg (1), Write => not Previewing);
+      Load_To_Change;
       Check_Ready;
       Reorganize
         (S.Current.Kind, Number ("--spares", S.Current.Spares),
          Number ("--max-width", S.Current.Cap), Disk_Count (S), Capacity_Now);
-      Do_Work;
+      Start_Work;
    end Set;
 
    procedure Resize is
@@ -934,7 +970,7 @@ package body Commands is
       if not Has ("--size") then
          raise Usage_Error with "--size is required";
       end if;
-      Load (Arg (1), Write => not Previewing);
+      Load_To_Change;
       Check_Ready;
       --  Round up, so that a file system of this size always fits.
       Slices := (Size ("--size", 0) + Slice_Bytes (S) - 1) / Slice_Bytes (S);
@@ -951,7 +987,8 @@ package body Commands is
             & Volume_Image (Natural (Slices)));
       Line ("New size", Exact_Image (Slices * Slice_Bytes (S)));
       if Slices < Disk_Offset (S.Current.Slices) then
-         if Device_In_Use and then not Previewing then
+         if (if Attached then In_Module.Is_Open else Device_In_Use)
+           and then not Previewing then
             raise Refused with "the device is in use; unmount it first";
          end if;
          Line ("Warning", "shrink the file system first; everything beyond "
@@ -962,6 +999,8 @@ package body Commands is
          end loop;
          S.Current.Slices := Natural (Slices);
          S.Target := S.Current;
+         Start_Work (Shrink => True);
+         return;
       else
          S.Target := S.Current;
          S.Target.Slices := Natural (Slices);
@@ -973,7 +1012,7 @@ package body Commands is
          end if;
          Confirm;
       end if;
-      Do_Work;
+      Start_Work;
    end Resize;
 
    procedure Serve is

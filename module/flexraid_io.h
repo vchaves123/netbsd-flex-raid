@@ -56,6 +56,22 @@ struct flex_replace {
 	uint64_t	fr_uid;			/* its new identity */
 };
 
+/* A new shape for the array, all at once. */
+struct flex_change {
+	/* flexraid_core.adb knows this part. */
+	uint64_t	fc_uid[FLEX_DISKS];	/* of the disks that join */
+	int32_t		fc_leaving[FLEX_DISKS];	/* by disk number; 0 or 1 */
+	int32_t		fc_kind;		/* Raid_Kind in raid.ads */
+	int32_t		fc_spares;
+	int32_t		fc_cap;			/* largest width */
+	int32_t		fc_slices;		/* size of the volume */
+	int32_t		fc_shrink;	/* smaller: the volume must be closed */
+	int32_t		fc_joining;		/* how many */
+
+	char		fc_name[40];
+	char		fc_disk[FLEX_DISKS][32];	/* block devices */
+};
+
 struct flex_rate {
 	char		ft_name[40];
 	uint64_t	ft_least;
@@ -78,6 +94,8 @@ struct flex_break {
 };
 
 #define FLEXIOC_BREAK	_IOW('x', 7, struct flex_break)
+
+#define FLEXIOC_CHANGE	_IOW('x', 8, struct flex_change)
 
 #define FLEXIOC_ATTACH	_IOWR('x', 1, struct flex_attach)
 #define FLEXIOC_DETACH	_IOW('x', 2, struct flex_detach)

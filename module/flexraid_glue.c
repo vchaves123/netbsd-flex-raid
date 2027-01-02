@@ -73,6 +73,7 @@ int	flex_core_fail(int);
 int64_t	flex_core_disk_size(void);
 int	flex_core_plan_replace(int, int *);
 int	flex_core_replace(int, int, uint64_t);
+int	flex_core_change(const struct flex_change *);
 int	flex_core_tables(void *);
 
 /* Called from Ada. */
@@ -112,7 +113,8 @@ enum left { WORK_NONE, WORK_MORE, WORK_WAITS };		/* flex_core_work */
 
 /* Something for the thread to do between two requests. */
 struct job {
-	enum { JOB_FLUSH, JOB_CLEAN, JOB_TABLES, JOB_FAIL, JOB_REPLACE } kind;
+	enum { JOB_FLUSH, JOB_CLEAN, JOB_TABLES, JOB_FAIL, JOB_REPLACE,
+	    JOB_CHANGE } kind;
 	int		number;		/* disk */
 	struct flex_disk *disk;		/* new one; its vp is taken */
 	uint64_t	uid;
@@ -151,6 +153,7 @@ static struct {
 	char		name[40];
 
 	/* Only for the thread. */
+	bool		reshaped;	/* tell the system the new size */
 	struct flex_disk retired[FLEX_DISKS];	/* metadata to be erased */
 	struct timeval	last_request;
 	struct timeval	last_credit;
@@ -167,7 +170,10 @@ static struct {
 	int		error;
 } started;
 
-/* Disks offered while attaching, before their numbers are known. */
+/*
+ * Disks offered while attaching, or to join, before their numbers are known.
+ * The thread takes those that join from here.
+ */
 static struct flex_disk offered[FLEX_DISKS];
 
 /* A failed Ada run-time check ends up here. */
@@ -401,9 +407,11 @@ void
 flex_bind(int candidate, int number)
 {
 
+	mutex_enter(&sc.lock);
 	KASSERT(sc.disk[number].vp == NULL);
 	sc.disk[number] = offered[candidate];
 	offered[candidate].vp = NULL;
+	mutex_exit(&sc.lock);
 }
 
 static void
@@ -479,8 +487,8 @@ flex_erase_retired(void)
 		(void)disk_io(d, meta_offset(d, 0), zeros, META, B_WRITE);
 		(void)disk_io(d, meta_offset(d, 1), zeros, META, B_WRITE);
 		disk_close(d);
-		printf("flexraid: array %s: %s was replaced; it can be pulled "
-		    "out\n", sc.name, d->path);
+		printf("flexraid: array %s: %s is not used any more; it can "
+		    "be pulled out\n", sc.name, d->path);
 	}
 	if (zeros != NULL)
 		kmem_free(zeros, META);
@@ -646,6 +654,31 @@ work(void)
 	mutex_exit(&sc.lock);
 }
 
+/*
+ * The volume has another size or shape. The close of the device holds this lock
+ * while it waits for the thread, so the thread may not wait for it.
+ */
+static void
+reshape(void)
+{
+	struct dk_softc *dksc = device_private(flex_device);
+	struct disk *dk = &dksc->sc_dkdev;
+	int64_t size = flex_core_size();
+
+	if (!mutex_tryenter(&dk->dk_openlock))
+		return;			/* again later */
+	sc.reshaped = false;
+	dk->dk_geom.dg_physsecsize = flex_core_alignment();
+	dk->dk_geom.dg_secperunit = size / DEV_BSIZE;
+	dk->dk_geom.dg_ncylinders = dk->dk_geom.dg_secperunit / (128 * 16);
+	disk_set_info(flex_device, dk, "flexraid");
+	mutex_exit(&dk->dk_openlock);
+	if (size != sc.size)
+		printf("flexraid: array %s: now %" PRId64 " MiB\n", sc.name,
+		    size >> 20);
+	sc.size = size;
+}
+
 static void
 serve_job(struct job *j)
 {
@@ -666,6 +699,14 @@ serve_job(struct job *j)
 		break;
 	case JOB_FAIL:
 		j->error = flex_core_fail(j->number);
+		break;
+	case JOB_CHANGE:
+		j->error = flex_core_change(j->data);
+		sc.reshaped = true;
+		reshape();	/* before the answer, when possible */
+		mutex_enter(&sc.lock);
+		sc.work = WORK_MORE;
+		mutex_exit(&sc.lock);
 		break;
 	case JOB_REPLACE:
 		if (j->disk->size < flex_core_disk_size()) {
@@ -708,6 +749,11 @@ flex_thread(void *arg)
 	sc.last_request = sc.last_credit;
 	mutex_enter(&sc.lock);
 	for (;;) {
+		if (sc.reshaped) {
+			mutex_exit(&sc.lock);
+			reshape();
+			mutex_enter(&sc.lock);
+		}
 		if ((j = STAILQ_FIRST(&sc.jobs)) != NULL) {
 			/* A flush covers the writes that had ended by then. */
 			STAILQ_REMOVE_HEAD(&sc.jobs, next);
@@ -721,6 +767,8 @@ flex_thread(void *arg)
 		else if (may_work()) {
 			mutex_exit(&sc.lock);
 			work();
+			if (flex_core_size() != sc.size)
+				sc.reshaped = true;
 			mutex_enter(&sc.lock);
 			/* Requests take turns with it. */
 			if ((bp = bufq_get(sc.queue)) != NULL)
@@ -739,6 +787,8 @@ request:
 			microuptime(&sc.last_request);
 			mutex_enter(&sc.lock);
 		} else if (sc.work == WORK_MORE && !sc.broken)
+			(void)cv_timedwait(&sc.cv, &sc.lock, 1);
+		else if (sc.reshaped)
 			(void)cv_timedwait(&sc.cv, &sc.lock, 1);
 		else if (!sc.written || sc.broken)
 			cv_wait(&sc.cv, &sc.lock);
@@ -890,6 +940,7 @@ flex_attach(struct flex_attach *fa)
 		return error;
 	}
 	sc.stop = sc.written = sc.broken = sc.background = false;
+	sc.reshaped = false;
 	sc.work = WORK_MORE;
 	sc.least.rate = LEAST_RATE;
 	sc.most.rate = 0;
@@ -1038,6 +1089,52 @@ flex_replace(struct flex_replace *fr)
 	if ((error = disk_open(&disk, fr->fr_disk)) == 0)
 		error = ask(&j);
 	disk_close(&disk);		/* unless the array took it */
+	leave();
+	return error;
+}
+
+static int
+flex_change(struct flex_change *fc)
+{
+	static bool joining;		/* offered is in use; sc.lock */
+	struct job j = { .kind = JOB_CHANGE, .data = fc };
+	int i, error;
+
+	if (fc->fc_joining < 0 || fc->fc_joining >= FLEX_DISKS)
+		return EINVAL;
+	fc->fc_name[sizeof(fc->fc_name) - 1] = '\0';
+	if (fc->fc_shrink) {
+		/* Nobody may open it until the end is gone. */
+		if ((error = begin_change(true)) != 0)
+			return error;
+		error = strcmp(fc->fc_name, sc.name) != 0 ? ESRCH : ask(&j);
+		end_change(true);
+		return error;
+	}
+	if ((error = enter(fc->fc_name, sizeof(fc->fc_name), false)) != 0)
+		return error;
+	mutex_enter(&sc.lock);
+	if (joining)
+		error = EBUSY;
+	else
+		joining = true;
+	mutex_exit(&sc.lock);
+	if (error != 0) {
+		leave();
+		return error;
+	}
+	for (i = 0; i < fc->fc_joining && error == 0; i++) {
+		fc->fc_disk[i][sizeof(fc->fc_disk[i]) - 1] = '\0';
+		error = disk_open(&offered[i], fc->fc_disk[i]);
+		if (error == 0 && offered[i].size < flex_core_disk_size())
+			error = EFBIG;
+	}
+	if (error == 0)
+		error = ask(&j);
+	disks_close(offered);		/* unless the array took them */
+	mutex_enter(&sc.lock);
+	joining = false;
+	mutex_exit(&sc.lock);
 	leave();
 	return error;
 }
@@ -1206,6 +1303,8 @@ flex_control(u_long cmd, void *data, int flags)
 		return flex_replace(data);
 	case FLEXIOC_RATE:
 		return flex_rate(data);
+	case FLEXIOC_CHANGE:
+		return flex_change(data);
 	case FLEXIOC_BREAK:
 		return flex_break(data);
 	default:

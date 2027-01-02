@@ -56,6 +56,32 @@ package Raid.Service is
      (S : in out Tables.State; Old, New_Slot : Slot; Uid : U64;
       Ok : in out Boolean);
 
+   --  A new shape for the array, all at once: type, spares, largest width,
+   --  size of the volume, and disks that join or leave. Prepare_Change looks
+   --  at everything and changes the tables only when it accepts. Then the
+   --  caller gives the new disks the numbers in Slots, in the same order, and
+   --  calls Record_Change. The work is done by Work.
+   --  A smaller volume comes alone, and the end of it is lost at once.
+   type Uid_List is array (Slot) of U64;
+   type Slot_List is array (Slot) of Any_Slot;
+   type Change_Request is record
+      Kind    : Raid_Kind;
+      Spares  : Natural;
+      Cap     : Natural;
+      Slices  : Natural;
+      Shrink  : Boolean;             --  the caller allows a smaller volume
+      Leaving : Disk_Flags;
+      Joining : Natural;
+      Uids    : Uid_List;            --  of the disks that join
+   end record;
+   type Change_Answer is
+     (Change_Accepted, Change_Busy, Change_Invalid, Change_No_Room,
+      Change_Lost_Data);
+   procedure Prepare_Change
+     (S : in out Tables.State; Request : Change_Request;
+      Slots : out Slot_List; Answer : out Change_Answer);
+   procedure Record_Change (S : in out Tables.State; Ok : in out Boolean);
+
    --  Smallest disk that fits.
    function Disk_Size (S : Tables.State) return Disk_Offset;
 

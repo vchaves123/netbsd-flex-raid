@@ -1,5 +1,6 @@
 --  Arrays that the kernel module has. They are changed by asking it.
 with Raid; use Raid;
+with Store;
 
 package In_Module is
 
@@ -15,6 +16,10 @@ package In_Module is
    --  These raise Store.Refused when the module does not accept.
    procedure Fail (Name : String; Disk : Slot);
    procedure Replace (Name : String; Old : Slot; Path : String; Uid : U64);
+   --  Ask for the shape in Store.Current, which the command changed. Joining
+   --  has the paths of the disks that are new in it.
+   procedure Change
+     (Name : String; Joining : Store.Path_List; Shrink : Boolean);
    procedure Set_Rate (Name : String; Least, Most : Disk_Offset);
 
 end In_Module;

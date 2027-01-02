@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project status: read first
 
-netbsd-flex-raid is a study project: a flexible software RAID for NetBSD with kernel code in Ada on top of a thin C layer. The `raid` program in `raid/` works with ordinary files or whole disks and can present the array as a real disk through pud(4). The kernel module in `module/` runs the same core on whole disks, with disk failures and replacement while in use; no other online changes there yet. `PLAN.md` holds the agreed decisions and the next step; where `docs/flexible-raid-architecture.pptx` differs, `PLAN.md` wins. Discuss new design decisions with the user before coding them.
+netbsd-flex-raid is a study project: a flexible software RAID for NetBSD with kernel code in Ada on top of a thin C layer. The `raid` program in `raid/` works with ordinary files or whole disks and can present the array as a real disk through pud(4). The kernel module in `module/` runs the same core on whole disks, with disk failures, replacement and changes of shape while in use. `PLAN.md` holds the agreed decisions and the next step; where `docs/flexible-raid-architecture.pptx` differs, `PLAN.md` wins. Discuss new design decisions with the user before coding them.
 
 `raid5ee/` is an early model that **does not match the design**; do not treat it as the base or the specification.
 
@@ -76,6 +76,7 @@ The `raid5ee/` tests are one program with no option to run a single test. There 
 - `module/flexraid_glue.c` owns the device, the disks and one thread. The core is not reentrant: it runs while attaching, then only in that thread. Other code uses `ask`.
 - The volume is `flex0`, on top of NetBSD's `dksubr.c`. The thread also paces background work: see `may_work`.
 - `Raid.Volume` (core) reads and writes any range of the volume, for the module and for `raid serve`. It keeps the last stripe in memory: call `Forget` after changing zones. Never clear dirty marks after a failed write.
+- Changes to an attached array: `sim/in_module.adb` reads the tables from the module, the command edits that copy and shows the result, and `Raid.Service.Prepare_Change` checks the request again. Never trust what the command computed.
 - `raid attach` passes disk paths by ioctl; `Raid.Assembly` reads the metadata again and trusts nothing else. `enum flex_result` must match its `Outcome`.
 - Name and major number in `devsw_attach` stay bound until a reboot: "flexraid" belongs to `raid serve` (144), "flex" to the module (146).
 
