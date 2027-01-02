@@ -311,6 +311,12 @@ package body Raid.Tables is
       S.Load (To) := S.Load (To) + 1;
    end Place;
 
+   function Contradicts (Older, Newer : State) return Boolean is
+     (for some D of Older.Disks =>
+        D.State = Failed
+        and then (for some E of Newer.Disks =>
+                    E.State = Working and then E.Uid = D.Uid));
+
    procedure Lose_Disk (S : in out State; D : Slot) is
 
       --  Mark every piece on From as lost. Home is the disk to rebuild on.

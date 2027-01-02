@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project status: read first
 
-netbsd-flex-raid is a study project: a flexible software RAID for NetBSD with kernel code in Ada on top of a thin C layer. The `raid` program in `raid/` works with ordinary files or whole disks and can present the array as a real disk through pud(4); there is no RAID kernel driver yet. `PLAN.md` holds the agreed decisions and the next step; where `docs/flexible-raid-architecture.pptx` differs, `PLAN.md` wins. Discuss new design decisions with the user before coding them.
+netbsd-flex-raid is a study project: a flexible software RAID for NetBSD with kernel code in Ada on top of a thin C layer. The `raid` program in `raid/` works with ordinary files or whole disks and can present the array as a real disk through pud(4). The kernel module in `module/` runs the same core on whole disks, read only so far. `PLAN.md` holds the agreed decisions and the next step; where `docs/flexible-raid-architecture.pptx` differs, `PLAN.md` wins. Discuss new design decisions with the user before coding them.
 
 `raid5ee/` is an early model that **does not match the design**; do not treat it as the base or the specification.
 
@@ -35,6 +35,10 @@ Simulator (in `raid/`; override `GNAT_BIN` for another toolchain location):
     sh tests/serve.sh          # FFS on the array; root, pud module loaded
     sh tests/powerloss.sh      # power loss with FFS mounted; same needs
 
+RAID module (in `module/`; `make`, then from `raid/`):
+
+    sh ../module/tests/run.sh sd1 ... sd8   # ERASES the disks; pud loaded
+
 Corrected pud(4) module (in `pud/`; `make`, `modload ./pud.kmod`, `sh tests/run.sh`). It cannot be unloaded: testing a new build needs a reboot. Never load the original driver; its bugs can crash the kernel.
 
 Old model (in `raid5ee/`; override `GNAT_BIN` for another toolchain location):
@@ -51,16 +55,22 @@ The `raid5ee/` tests are one program with no option to run a single test. There 
 - **Failed checks:** run-time checks stay on (`-gnato`). A failure calls `__gnat_last_chance_handler`, which the C glue must define and which panics. Validate external input before converting it to a constrained type.
 - **Strings** passed to C need an explicit `& ASCII.NUL`.
 - **Flags:** kernel objects need `-mcmodel=kernel -mno-red-zone`, no PIC and no FPU/SIMD.
-- **Duplicated files:** `system.ads` and `gnat.adc` are identical copies in `hello_ada/`, `range_ada/` and `raid5ee/kernel/`. Change all three together. `raid/` uses the `hello_ada/` copy. `system.ads` is derived from GNAT and keeps its own license notice.
+- **Duplicated files:** `system.ads` and `gnat.adc` are identical copies in `hello_ada/`, `range_ada/` and `raid5ee/kernel/`. Change all three together. `raid/` and `module/` use the `hello_ada/` copy. `system.ads` is derived from GNAT and keeps its own license notice.
 
 ## Simulator architecture
 
-- **`core/` must pass `make kernel-check`:** no run-time library, no allocation, large buffers at package level instead of the stack. It reaches disks only through the `Raid.IO` spec, whose body is supplied by `sim/`.
+- **`core/` must pass `make kernel-check`:** no run-time library, no allocation, no large objects on the stack (12 KiB in the kernel) or at package level (they would be in the module file). Large buffers go in `Raid.Memory.Area`, which the caller allocates. It reaches disks only through the `Raid.IO` spec, whose body is supplied by `sim/` or `module/`.
 - **Whole disks:** named like `sd1`, opened by `sim/disk_glue.c`. `Store.Check_Unclaimed` must refuse any disk that has partitions, is in use or is not blank; never weaken it. An array is made of files or of whole disks, never both.
 - **State:** `Raid.Tables.State` is the whole array. Zones are stored in the metadata; `Slice_Zone`, `Owner` and `Load` are derived from them.
 - **Work loop:** `Raid.Engine.Next` picks the next action from the tables alone, `Execute` does its I/O into free space, `Apply` changes the tables, and `Raid.Data.Commit` makes it take effect. Resuming is just calling `Next` again, and `Plan` runs the same loop without I/O to refuse work that could not finish.
 - **Server:** `sim/server.adb` handles one pud request or one background step at a time; `sim/pud_glue.c` is its C side. Other `raid` commands find it by its socket and run inside it, so they must not assume a fresh process. `serve --cuts` saves copies of the disks as a power loss would leave them, without disturbing the kernel. It must never touch its own device, and must keep running while the device is open.
 - **Crash safety:** `Commit` flushes the data before writing metadata, alternating between two copies per disk. In-place writes mark the zone dirty first. `tests/step5.sh` cuts the power at many points; run it after touching this order.
+
+## Kernel module
+
+- `module/flexraid_glue.c` owns the device, the disks and one thread. The core is not reentrant: it runs while attaching, then only in that thread.
+- `raid attach` passes disk paths by ioctl; `Raid.Assembly` reads the metadata again and trusts nothing else. `enum flex_result` must match its `Outcome`.
+- Name and major number in `devsw_attach` stay bound until a reboot: "flexraid" belongs to `raid serve` (144), "flexvol" to the module (145).
 
 ## Target design
 

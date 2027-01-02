@@ -1,11 +1,9 @@
 with Raid.Data;
 with Raid.Layout;
+with Raid.Memory; use Raid.Memory;
 
 package body Raid.Engine is
    use Raid.Tables;
-
-   --  Too large for a kernel stack.
-   Trial : State;
 
    function Column_On (Z : Zone; D : Slot) return Column is
    begin
@@ -42,10 +40,8 @@ package body Raid.Engine is
    is
       type Flags is array (Slot) of Boolean;
       type Links is array (Slot) of Any_Slot;
-      type Edges is array (Slot, Slot) of Any_Zone;
       Start : Flags;
       Best  : Any_Slot := None;
-      Edge  : Edges;
       Seen  : Flags;
       Queue : Links := (others => None);
       First : Natural := 0;
@@ -70,7 +66,7 @@ package body Raid.Engine is
       --  Edge (E, F) is a zone with a piece on E that could move to F.
       for E in Slot loop
          for F in Slot loop
-            Edge (E, F) := None;
+            Area.Edge (E, F) := None;
          end loop;
       end loop;
       for Z in 0 .. S.Zone_Limit - 1 loop
@@ -79,7 +75,7 @@ package body Raid.Engine is
                if not S.Zones (Z).Members (C).Lost then
                   for F in Slot loop
                      if Usable (S, F) and then not Holds (S.Zones (Z), F) then
-                        Edge (S.Zones (Z).Members (C).Disk, F) := Z;
+                        Area.Edge (S.Zones (Z).Members (C).Disk, F) := Z;
                      end if;
                   end loop;
                end if;
@@ -99,11 +95,11 @@ package body Raid.Engine is
          begin
             First := First + 1;
             for F in Slot loop
-               if not Seen (F) and then Edge (E, F) /= None then
+               if not Seen (F) and then Area.Edge (E, F) /= None then
                   Seen (F) := True;
                   if S.Load (F) < Limit then
-                     Set_Move (S, A, Edge (E, F),
-                               Column_On (S.Zones (Edge (E, F)), E), F);
+                     Set_Move (S, A, Area.Edge (E, F),
+                               Column_On (S.Zones (Area.Edge (E, F)), E), F);
                      Found := True;
                      return;
                   end if;
@@ -449,13 +445,13 @@ package body Raid.Engine is
       Limit : constant := 8 * Max_Slices;
    begin
       Result := (False, 0, 0, 0, 0);
-      Trial := S;
+      Area.Trial := S;
       for Count in 1 .. Limit loop
-         Next (Trial, A);
+         Next (Area.Trial, A);
          case A.Kind is
             when Nothing =>
-               Result.Feasible := Protection (Trial)
-                 = Layout.Parities (Trial.Current.Kind);
+               Result.Feasible := Protection (Area.Trial)
+                 = Layout.Parities (Area.Trial.Current.Kind);
                return;
             when Blocked =>
                return;
@@ -467,7 +463,7 @@ package body Raid.Engine is
                Result.Builds := Result.Builds + 1;
                for C in Column loop
                   if A.Slices (C) /= None
-                    and then Trial.Slice_Zone (A.Slices (C)) /= None
+                    and then Area.Trial.Slice_Zone (A.Slices (C)) /= None
                   then
                      Result.Copied := Result.Copied + 1;
                   end if;
@@ -475,7 +471,7 @@ package body Raid.Engine is
             when Resync | End_Swap | Finish =>
                null;
          end case;
-         Apply (Trial, A);
+         Apply (Area.Trial, A);
       end loop;
    end Plan;
 

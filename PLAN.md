@@ -104,18 +104,32 @@ NetBSD finds new disks with `scsictl BUS scan any any` and lets one go with
 - Record that a disk is missing before the first write without it. When it comes
   back late, the newer tables of the other disks keep it out.
 
-Proposed, not agreed yet:
-
-- `raid rejoin`: take back a disk of the same array without `wipe`.
-- Rebuild only the zones written while it was away. Helps only without a spare.
 - A mirror of two disks started once with each alone: stop and ask which one is
-  right. Now the one with the higher version wins without a warning.
+  right, because each has writes that the other lacks. During the module work.
+- After step 5: `raid rejoin` takes back a disk of the same array without
+  `wipe`, and only the zones written while it was away are rebuilt. The latter
+  helps only without a spare.
 
 ## Small writes
-To be done in the kernel module. Now every small write reads the whole stripe.
+To be done in the kernel module, step 3. Now every small write reads the whole stripe.
 Reading only the old data and the old parity is enough: new parity = old parity
 XOR old data XOR new data. With 12 disks that is 2 reads instead of 12. When most
 of the stripe changes, reading the rest is cheaper; use whichever reads less.
+
+## Background work and response time
+Data moves in blocks of 64 KiB, but requests wait until the whole step ends: a
+piece (512 MiB on whole disks) or a new zone. That can take minutes. The tests do
+not show it because their pieces are small. To be solved before step 4 of the
+module:
+
+- Pause after each stripe and serve the requests that are waiting.
+- Keep a progress mark. A write to a part already copied goes to the old and to
+  the new place; a write to the rest goes only to the old one.
+- Limit the speed: while the array is in use, background work gives way but keeps
+  a minimum rate, so that a rebuild always ends. When idle it runs at full speed.
+
+The table entry still changes only at the end. After a power loss the step starts
+again from the beginning.
 
 ## Next step
 The kernel module, on real disks. pud(4) was only a quick way to get a device:
@@ -124,7 +138,9 @@ tests power losses without risk.
 
 1. The `raid` command accepts real disks, still without a module. **Done.**
 2. Module that only reads: finds the disks, shows the device, unloads cleanly.
+   **Done** (`module/`).
 3. Writes: FFS on the device.
+   The test of the module then no longer needs pud.
 4. Disk errors: the disk leaves the array and the spare takes over.
 5. Online changes with the file system mounted.
 
@@ -253,7 +269,7 @@ tags to verify placement.
   place and that P and Q match.
 
 ## Open items
-Background rate, NetBSD integration. Neither affects the simulator.
+The minimum rate of background work.
 
 ## Existing experiments
 - hello_ada/, range_ada/: Ada modules proven in the kernel (NetBSD 11.1 test VM).

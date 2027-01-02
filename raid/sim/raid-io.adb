@@ -1,5 +1,7 @@
 --  Simulator implementation.
 with Disk_Files;
+with Interfaces.C; use Interfaces.C;
+with Raid.Memory;
 
 package body Raid.IO is
 
@@ -40,4 +42,13 @@ package body Raid.IO is
       Disk_Files.Flush_All (Ok);
    end Flush;
 
+   function Calloc
+     (Count, Size : size_t) return Raid.Memory.Buffers_Access
+     with Import, Convention => C, External_Name => "calloc";
+
+begin
+   Raid.Memory.Area := Calloc (1, Raid.Memory.Buffers'Size / 8);
+   if Raid.Memory."=" (Raid.Memory.Area, null) then
+      raise Storage_Error;
+   end if;
 end Raid.IO;

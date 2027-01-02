@@ -188,6 +188,10 @@ package body Store is
          if Scratch.Array_Id /= Current.Array_Id then
             return;
          end if;
+         if Contradicts (Scratch, Current) then
+            raise Refused with Path & " was used without the other disks, and "
+              & "they without it; wipe the side to give up";
+         end if;
          for D in Slot loop
             if Current.Disks (D).State /= Unused
               and then Current.Disks (D).Uid = Uid

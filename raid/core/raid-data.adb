@@ -1,22 +1,13 @@
 with Raid.IO;
 with Raid.Layout;
+with Raid.Memory;   use Raid.Memory;
 with Raid.Metadata;
 
 package body Raid.Data is
    use Raid.Tables;
 
-   Meta   : Meta_Buffer;
    Length : Natural;
    Zero   : constant Block := (others => 0);
-
-   --  P and Q as found on the disks.
-   Disk_P : Block;
-   Disk_Q : Block;
-
-   --  The stripe being read, and the one being written.
-   Source   : Stripe;
-   Output   : Stripe;
-   Transfer : Block;
 
    function Locate
      (S : State; Slice : Slice_Id; Offset : Natural) return Place
@@ -40,12 +31,12 @@ package body Raid.Data is
          return;
       end if;
       S.Generation := S.Generation + 1;
-      Metadata.Encode (S, Meta, Length);
+      Metadata.Encode (S, Area.Meta, Length);
       for D in Slot loop
          if S.Disks (D).State = Working then
-            Metadata.Set_Disk (Meta, S.Disks (D).Uid);
+            Metadata.Set_Disk (Area.Meta, S.Disks (D).Uid);
             IO.Write_Meta
-              (D, Meta_Copy (S.Generation mod 2), Meta, Length, Ok);
+              (D, Meta_Copy (S.Generation mod 2), Area.Meta, Length, Ok);
          end if;
       end loop;
       IO.Flush (Ok);
@@ -53,10 +44,10 @@ package body Raid.Data is
 
    procedure Refresh (S : State; Disk : Slot; Ok : in out Boolean) is
    begin
-      Metadata.Encode (S, Meta, Length);
-      Metadata.Set_Disk (Meta, S.Disks (Disk).Uid);
+      Metadata.Encode (S, Area.Meta, Length);
+      Metadata.Set_Disk (Area.Meta, S.Disks (Disk).Uid);
       IO.Write_Meta
-        (Disk, Meta_Copy (S.Generation mod 2), Meta, Length, Ok);
+        (Disk, Meta_Copy (S.Generation mod 2), Area.Meta, Length, Ok);
       IO.Flush (Ok);
    end Refresh;
 
@@ -105,28 +96,28 @@ package body Raid.Data is
       if Has_P then
          IO.Read_Block
            (Z.Members (P_Col).Disk,
-            Block_Offset (S, Z.Members (P_Col), Number), Disk_P, Ok);
+            Block_Offset (S, Z.Members (P_Col), Number), Area.Disk_P, Ok);
       end if;
       if Has_Q then
          IO.Read_Block
            (Z.Members (Q_Col).Disk,
-            Block_Offset (S, Z.Members (Q_Col), Number), Disk_Q, Ok);
+            Block_Offset (S, Z.Members (Q_Col), Number), Area.Disk_Q, Ok);
       end if;
 
       if Second /= None then
          Parity.Recover_Two
-           (Buffer.Data, Count, First, Second, Disk_P, Disk_Q);
+           (Buffer.Data, Count, First, Second, Area.Disk_P, Area.Disk_Q);
       elsif First /= None and then Has_P then
-         Parity.Recover_With_P (Buffer.Data, Count, First, Disk_P);
+         Parity.Recover_With_P (Buffer.Data, Count, First, Area.Disk_P);
       elsif First /= None then
-         Parity.Recover_With_Q (Buffer.Data, Count, First, Disk_Q);
+         Parity.Recover_With_Q (Buffer.Data, Count, First, Area.Disk_Q);
       end if;
 
       Parity.Compute (Buffer.Data, Count, Buffer.P, Buffer.Q);
       Matches := True;
       for W in Block'Range loop
-         if (Has_P and then Buffer.P (W) /= Disk_P (W))
-           or else (Has_Q and then Buffer.Q (W) /= Disk_Q (W))
+         if (Has_P and then Buffer.P (W) /= Area.Disk_P (W))
+           or else (Has_Q and then Buffer.Q (W) /= Area.Disk_Q (W))
          then
             Matches := False;
          end if;
@@ -190,9 +181,9 @@ package body Raid.Data is
          return;
       end if;
       for Number in 0 .. S.Piece_Blocks - 1 loop
-         Read_Stripe (S, Id, Number, Source, Matches, Ok);
+         Read_Stripe (S, Id, Number, Area.Source, Matches, Ok);
          if not Matches then
-            Write_Stripe (S, Id, Number, Source, No_Data, Ok);
+            Write_Stripe (S, Id, Number, Area.Source, No_Data, Ok);
          end if;
       end loop;
    end Resync_Zone;
@@ -207,9 +198,9 @@ package body Raid.Data is
          IO.Read_Block
            (S.Zones (Id).Members (Col).Disk,
             Block_Offset (S, S.Zones (Id).Members (Col), Number),
-            Transfer, Ok);
+            Area.Transfer, Ok);
          IO.Write_Block
-           (To, Block_Offset (S, Target, Number), Transfer, Ok);
+           (To, Block_Offset (S, Target, Number), Area.Transfer, Ok);
       end loop;
    end Copy_Piece;
 
@@ -222,20 +213,21 @@ package body Raid.Data is
       Matches : Boolean;
    begin
       for Number in 0 .. S.Piece_Blocks - 1 loop
-         Read_Stripe (S, Id, Number, Source, Matches, Ok);
+         Read_Stripe (S, Id, Number, Area.Source, Matches, Ok);
          if Col = Layout.P_Column (Z.Kind, Z.Width, Number) then
             IO.Write_Block
-              (To, Block_Offset (S, Target, Number), Source.P, Ok);
+              (To, Block_Offset (S, Target, Number), Area.Source.P, Ok);
          elsif Z.Kind = Raid6
            and then Col = Layout.Q_Column (Z.Width, Number)
          then
             IO.Write_Block
-              (To, Block_Offset (S, Target, Number), Source.Q, Ok);
+              (To, Block_Offset (S, Target, Number), Area.Source.Q, Ok);
          else
             for I in 0 .. Layout.Data_Columns (Z.Kind, Z.Width) - 1 loop
                if Layout.Data_Column (Z.Kind, Z.Width, Number, I) = Col then
                   IO.Write_Block
-                    (To, Block_Offset (S, Target, Number), Source.Data (I),
+                    (To, Block_Offset (S, Target, Number),
+                     Area.Source.Data (I),
                      Ok);
                end if;
             end loop;
@@ -254,8 +246,8 @@ package body Raid.Data is
       Matches : Boolean;
    begin
       if M.Lost then
-         Read_Stripe (S, Where.Zone, Where.Stripe, Source, Matches, Ok);
-         Item := Source.Data (Where.Index);
+         Read_Stripe (S, Where.Zone, Where.Stripe, Area.Source, Matches, Ok);
+         Item := Area.Source.Data (Where.Index);
       else
          IO.Read_Block
            (M.Disk, Block_Offset (S, M, Where.Stripe), Item, Ok);
@@ -280,14 +272,14 @@ package body Raid.Data is
             Index := Number * Count + I;
             Slice := Slices (Index / S.Piece_Blocks);
             if Slice = None or else S.Slice_Zone (Slice) = None then
-               Output.Data (I) := Zero;
+               Area.Output.Data (I) := Zero;
             else
                Read_Logical (S, Slice, Index mod S.Piece_Blocks,
-                             Output.Data (I), Ok);
+                             Area.Output.Data (I), Ok);
             end if;
          end loop;
          Write_Columns
-           (S, Kind, Width, Members, Number, Output, Everything, Ok);
+           (S, Kind, Width, Members, Number, Area.Output, Everything, Ok);
       end loop;
    end Build_Zone;
 

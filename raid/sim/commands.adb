@@ -868,6 +868,66 @@ package body Commands is
       Server.Run (Arg (1), Number ("--major", 144));
    end Serve;
 
+   procedure Finish (Status : Interfaces.C.int; Message : String) is
+      use type Interfaces.C.int;
+   begin
+      if Status /= 0 then
+         raise Refused with Message;
+      end if;
+      Put_Line (Message);
+   end Finish;
+
+   --  Hand the array over to the kernel module, which checks it again.
+   procedure Attach is
+      use Interfaces.C;
+
+      function Module_Attach
+        (Disks : char_array; Length : int; Message : out char_array;
+         Size  : int) return int
+        with Import, Convention => C, External_Name => "module_attach";
+
+      Names   : Ada.Strings.Unbounded.Unbounded_String;
+      Message : char_array (0 .. 255) := (others => nul);
+      Status  : int;
+   begin
+      Parse ("");
+      Expect (1, "an array name");
+      if Index (Arg (1), "/") > 0 then
+         raise Refused with "the name cannot be used for a device";
+      end if;
+      Load (Arg (1), Write => False);
+      if not On_Devices then
+         raise Refused with "the module only takes whole disks, not files";
+      end if;
+      for D in Slot loop
+         if S.Disks (D).State = Working and then Disk_Files.Attached (D) then
+            Ada.Strings.Unbounded.Append (Names, Paths (D));
+            Ada.Strings.Unbounded.Append (Names, ASCII.NUL);
+         end if;
+      end loop;
+      Status := Module_Attach
+        (To_C (Ada.Strings.Unbounded.To_String (Names), Append_Nul => False),
+         int (Ada.Strings.Unbounded.Length (Names)), Message,
+         Message'Length);
+      Finish (Status, To_Ada (Message));
+   end Attach;
+
+   procedure Detach is
+      use Interfaces.C;
+
+      function Module_Detach
+        (Name : char_array; Message : out char_array; Size : int) return int
+        with Import, Convention => C, External_Name => "module_detach";
+
+      Message : char_array (0 .. 255) := (others => nul);
+      Status  : int;
+   begin
+      Parse ("");
+      Expect (1, "an array name");
+      Status := Module_Detach (To_C (Arg (1)), Message, Message'Length);
+      Finish (Status, To_Ada (Message));
+   end Detach;
+
    procedure Stop is
    begin
       Parse ("");
@@ -914,6 +974,10 @@ package body Commands is
          Wipe;
       elsif Name = "serve" then
          Serve;
+      elsif Name = "attach" then
+         Attach;
+      elsif Name = "detach" then
+         Detach;
       elsif Name = "stop" then
          Stop;
       else

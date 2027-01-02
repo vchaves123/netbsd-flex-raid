@@ -19,6 +19,8 @@ package Commands is
      & "  map NAME [--zone N] [--disks FIRST-LAST]" & NL
      & "  write NAME --all | --offset SIZE --length SIZE" & NL
      & "  check NAME [--parity]" & NL
+     & "  attach NAME" & NL
+     & "  detach NAME" & NL
      & "  serve NAME [--major N] [--sync] [--cuts DIR [--cut-every N]]" & NL
      & "  stop NAME" & NL
      & "  fail NAME DISK" & NL
@@ -35,6 +37,8 @@ package Commands is
      & "Commands that move data also take --steps N, to stop early." & NL
      & "These and write take --crash-after N, to simulate a power loss during"
      & NL & "write number N. Continue with resume." & NL
+     & "attach gives an array of whole disks to the kernel module, which makes it"
+     & NL & "a read-only disk, /dev/flex-NAME." & NL
      & "serve makes the array a disk, /dev/flex-NAME. It needs root and the pud"
      & NL & "module. With --cuts it also saves copies of the disks as a power loss"
      & NL & "would leave them, about every N writes. Other commands for the array then run in the server.";

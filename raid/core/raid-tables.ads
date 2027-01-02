@@ -3,6 +3,7 @@
 package Raid.Tables is
 
    --  One piece of a zone.
+   --  Packed: there are many of them.
    type Member is record
       Disk   : Any_Slot;
       Piece  : Piece_Id;
@@ -10,7 +11,8 @@ package Raid.Tables is
       Lost   : Boolean;
       --  Disk that failed, when this piece was rebuilt into spare space.
       Origin : Any_Slot;
-   end record;
+   end record
+     with Pack;
 
    type Member_List is array (Column) of Member;
    type Slice_List is array (Column) of Any_Slice;
@@ -139,6 +141,11 @@ package Raid.Tables is
      (S : in out State; Id : Zone_Id; Col : Column; To : Slot;
       Piece : Piece_Id);
    procedure Lose_Disk (S : in out State; D : Slot);
+
+   --  Older says that a disk failed, but Newer still uses it. Disks never
+   --  come back with the same identity, so each of the two went on without
+   --  the other, and each may have writes that the other lacks.
+   function Contradicts (Older, Newer : State) return Boolean;
 
    --  The new disk takes the number of the one it replaces.
    procedure Finish_Swap (S : in out State)

@@ -87,11 +87,14 @@ the new file, or what was added to an old one. It happens on any disk:
 | `sim/` | Files as disks, simulated power loss, commands |
 | `tests/` | `test_core.adb` tests the tables; `step*.sh` test the program; `serve.sh` and `powerloss.sh` test it as a disk; `devices.sh` uses whole disks, and erases them |
 
+The same core runs in the kernel: see [`module/`](../module/README.md).
+
 ## Limits
 
 - Up to 36 disks and 512 pieces per disk. Use a larger `--piece` for big files.
 - Writes and background work do not run at the same time. A write can happen
-  between two steps, never during one.
+  between two steps, never during one. With pieces of 512 MiB a step can take
+  minutes.
 - A power loss while writing to an array that already lost a disk may corrupt
   other blocks of the stripe being written, even of files saved long before.
   `MEASURE=1 sh tests/powerloss.sh 60` shows it.

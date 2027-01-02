@@ -6,7 +6,7 @@ written in Ada on top of a thin C layer.
 
 **Status:** a simulator that uses ordinary files as disks is working,
 and it can present the array as a real disk, formatted with FFS and mounted.
-There is no RAID kernel driver yet.
+The kernel module only reads so far.
 
 This is a learning project and is not affiliated with the NetBSD Foundation.
 
@@ -19,6 +19,7 @@ discussion.
 | Directory | What it is |
 |---|---|
 | `raid/` | The RAID core and its [simulator](raid/README.md) |
+| `module/` | The [kernel module](module/README.md): the same core on real disks |
 | `pud/` | [Corrected copy](pud/README.md) of the NetBSD driver that lets a program act as a disk |
 | `hello_c/` | Minimal kernel module in C, to validate the build environment |
 | `hello_ada/` | Minimal kernel module in Ada with a C layer |
