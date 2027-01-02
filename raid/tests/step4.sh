@@ -85,6 +85,19 @@ disks 8 10240
 ok create data --type raid6 --spares 1 --slack 1 --piece 1M $(names 0 7) --yes
 ok write data --all
 refused 'raid resize data --size 24576K' remove data disk6.img disk7.img --yes
+has '24576 KiB = 49152 sectors'
+has 'resize_ffs -y -s 49152 /dev/rflex-data'
+before=$(cat disk*.img | cksum)
+for change in "remove data disk6.img disk7.img" "resize data --size 24M" \
+    "set data --spares 1" "remove data disk7.img"; do
+	ok $change --preview
+	has 'Preview only: nothing was changed'
+	has 'KiB = [0-9]+ sectors'
+done
+ok remove data disk6.img disk7.img --preview
+has '24576 KiB = 49152 sectors'
+CHECKS=$((CHECKS + 1))
+[ "$before" = "$(cat disk*.img | cksum)" ] || fail "a preview changed a disk"
 refused 'use --yes' resize data --size 24M
 ok resize data --size 24M --yes
 intact

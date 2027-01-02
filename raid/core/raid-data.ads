@@ -75,6 +75,15 @@ package Raid.Data is
       Changed : Parity.Flag_List;
       Ok      : in out Boolean);
 
+   --  The same, when P and Q in the buffer are already right.
+   procedure Write_Blocks
+     (S       : Tables.State;
+      Id      : Zone_Id;
+      Number  : Natural;
+      Buffer  : Stripe;
+      Changed : Parity.Flag_List;
+      Ok      : in out Boolean);
+
    --  The background operations. They only write to free space, except for
    --  Resync_Zone, and leave the tables alone.
 

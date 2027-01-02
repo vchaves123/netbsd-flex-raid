@@ -10,7 +10,7 @@ SRCS=	flexraid_glue.c
 NOMAN=	1
 
 CORE_UNITS=	raid-layout raid-tables raid-metadata raid-parity raid-data \
-		raid-engine raid-assembly
+		raid-engine raid-assembly raid-volume
 OBJS+=		${CORE_UNITS:S,$,.o,} raid-memory.o raid-io.o flexraid_core.o
 
 # Kernel code must not use the red zone, FPU/SIMD registers or PIC.
@@ -28,6 +28,8 @@ ${unit}.o: ${CORE}/${unit}.adb ${SPECS}
 .endfor
 raid-memory.o: ${SPECS}
 	${GNAT_CC} -c ${ADAFLAGS} ${CORE}/raid-memory.ads -o raid-memory.o
+# A generic is compiled where it is used.
+flexraid_core.o: ${CORE}/raid-assembly.adb
 .for unit in raid-io flexraid_core
 ${unit}.o: ${.CURDIR}/${unit}.adb ${SPECS}
 	${GNAT_CC} -c ${ADAFLAGS} ${.CURDIR}/${unit}.adb -o ${unit}.o

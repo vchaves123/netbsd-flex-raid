@@ -36,6 +36,8 @@ serve() {
 		sleep 0.1
 	done
 	echo "the server did not start: $(cat log)"
+	# for a later look; the disks here are small
+	[ -n "$KEEP" ] && cp -R . "$KEEP"
 	exit 1
 }
 stop() {

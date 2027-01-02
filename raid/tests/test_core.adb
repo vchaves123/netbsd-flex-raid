@@ -88,6 +88,24 @@ procedure Test_Core is
       end loop;
    end Test_Recovery;
 
+   --  Changing one block in P and Q gives the same as computing them again.
+   procedure Test_Update (Count : Positive) is
+      New_P, New_Q : Block;
+      Difference   : Block;
+   begin
+      for I in 0 .. Count - 1 loop
+         for W in Block'Range loop
+            Seed := Seed * 6_364_136_223_846_793_005 + 1;
+            Difference (W) := Seed xor (Seed / 2 ** 31);
+            Data (I) (W) := Data (I) (W) xor Difference (W);
+         end loop;
+         Raid.Parity.Update (Difference, I, P, Q);
+         Raid.Parity.Compute (Data, Count, New_P, New_Q);
+         Check (P = New_P and then Q = New_Q,
+                "parity update" & Count'Image & I'Image);
+      end loop;
+   end Test_Update;
+
    --  A full new array.
    procedure Setup
      (Kind : Raid_Kind; Disks, Spares, Per_Disk, Slack : Natural)
@@ -286,6 +304,7 @@ begin
    end loop;
    for Count in 1 .. 12 loop
       Test_Recovery (Count);
+      Test_Update (Count);
    end loop;
    Test_Recovery (Max_Disks - 2);
    for Kind in Raid_Kind loop

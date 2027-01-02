@@ -68,6 +68,14 @@ takes the size in sectors of 512 bytes:
     fsck_ffs -f /dev/rflex-data
     ./raid resize data --size 60M
 
+To know the size beforehand, ask for a preview. It changes nothing and works while
+the file system is mounted:
+
+    ./raid remove data sd4 --preview
+
+It shows the exact size that will be left, in every unit, and the commands to
+run. `add`, `convert`, `set` and `resize` take `--preview` too.
+
 To finish, unmount and run `./raid stop data`. Never kill the server with
 `kill -9` while the file system is mounted. `sh tests/serve.sh` tests all this.
 

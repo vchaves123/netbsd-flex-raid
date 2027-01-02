@@ -88,3 +88,10 @@ balanced() {
 	    if ($3 > hi) hi = $3 }
 	    END { exit !(hi - lo <= 1) }' out || { fail "unbalanced"; cat out; }
 }
+
+# sectors DISK: size of a whole disk. The messages of the kernel do not do:
+# old ones disappear.
+sectors() {
+	PATH=/sbin:/usr/sbin:$PATH \
+	    drvctl -p "$1" disk-info/geometry/sectors-per-unit
+}

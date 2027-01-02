@@ -1,18 +1,21 @@
 with Raid;          use Raid;
 with Raid.Assembly;
 with Raid.Data;
+with Raid.IO;
 with Raid.Memory;
 with Raid.Tables;
+with Raid.Volume;
 
 package body Flexraid_Core is
 
-   EINVAL : constant := 22;
-   EIO    : constant := 5;
+   EIO : constant := 5;
 
    type State_Access is access all Raid.Tables.State;
 
    Tables       : State_Access;
    Missing_Here : Natural := 0;
+   --  A write failed.
+   Broken       : Boolean := False;
 
    --  Zeroed memory of the kernel. Never fails; it waits instead.
    function C_Allocate (Bytes : Disk_Offset) return State_Access
@@ -31,6 +34,8 @@ package body Flexraid_Core is
    begin
       Tables := C_Allocate (State_Bytes);
       Raid.Memory.Area := C_Allocate (Area_Bytes);
+      Raid.Volume.Start;
+      Broken := False;
    end Start;
 
    procedure Finish is
@@ -70,9 +75,7 @@ package body Flexraid_Core is
 
    function Missing return int is (int (Missing_Here));
 
-   function Size return Disk_Offset is
-     (Disk_Offset (Tables.Current.Slices) * Disk_Offset (Tables.Piece_Blocks)
-      * Block_Bytes);
+   function Size return Disk_Offset is (Raid.Volume.Size (Tables.all));
 
    procedure Name (Text : System.Address; Length : int) is
       Target : String (1 .. Natural (Length))
@@ -83,17 +86,74 @@ package body Flexraid_Core is
       end loop;
    end Name;
 
-   function Read (Number : Disk_Offset; Data : System.Address) return int is
-      Item : Block with Import, Address => Data;
-      Ok   : Boolean := True;
+   function Recover return int is
+      Ok    : Boolean := True;
+      Found : Boolean := False;
    begin
-      if Number >= Size / Block_Bytes then
-         return EINVAL;
+      for Id in 0 .. Tables.Zone_Limit - 1 loop
+         if Tables.Zones (Id).In_Use and then Tables.Zones (Id).Dirty
+           and then Raid.Tables.Lost_Count (Tables.Zones (Id)) = 0
+         then
+            Raid.Data.Resync_Zone (Tables.all, Id, Ok);
+            if not Ok then
+               return EIO;
+            end if;
+            Tables.Zones (Id).Dirty := False;
+            Found := True;
+         end if;
+      end loop;
+      if Found then
+         Raid.Data.Commit (Tables.all, Ok);
       end if;
-      Raid.Data.Read_Logical
-        (Tables.all, Slice_Id (Number / Disk_Offset (Tables.Piece_Blocks)),
-         Natural (Number mod Disk_Offset (Tables.Piece_Blocks)), Item, Ok);
+      return (if Ok then 0 else EIO);
+   end Recover;
+
+   function Read
+     (Offset : Disk_Offset; Data : System.Address; Length : int) return int
+   is
+      Bytes : Byte_List (0 .. Natural (Length) - 1)
+        with Import, Address => Data;
+      Ok    : Boolean := True;
+   begin
+      Raid.Volume.Read (Tables.all, Offset, Bytes, Ok);
       return (if Ok then 0 else EIO);
    end Read;
+
+   function Write
+     (Offset : Disk_Offset; Data : System.Address; Length : int) return int
+   is
+      Bytes : Byte_List (0 .. Natural (Length) - 1)
+        with Import, Address => Data;
+   begin
+      if Broken then
+         return EIO;
+      end if;
+      declare
+         Ok : Boolean := True;
+      begin
+         Raid.Volume.Write (Tables.all, Offset, Bytes, Ok);
+         Broken := not Ok;
+      end;
+      return (if Broken then EIO else 0);
+   end Write;
+
+   function Flush return int is
+      Ok : Boolean := not Broken;
+   begin
+      Raid.IO.Flush (Ok);
+      Broken := not Ok;
+      return (if Ok then 0 else EIO);
+   end Flush;
+
+   function Clean return int is
+      Ok : Boolean := True;
+   begin
+      if Broken then
+         return EIO;
+      end if;
+      Raid.Volume.Clean (Tables.all, Ok);
+      Broken := not Ok;
+      return (if Ok then 0 else EIO);
+   end Clean;
 
 end Flexraid_Core;

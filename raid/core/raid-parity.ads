@@ -11,6 +11,10 @@ is
    procedure Compute
      (Data : Block_List; Count : Positive; P, Q : out Block);
 
+   --  Data block number Index changed by Difference (old XOR new).
+   procedure Update
+     (Difference : Block; Index : Column; P, Q : in out Block);
+
    --  Recompute the lost data blocks. Each case needs its parity blocks.
    procedure Recover_With_P
      (Data : in out Block_List; Count : Positive; Lost : Column; P : Block);

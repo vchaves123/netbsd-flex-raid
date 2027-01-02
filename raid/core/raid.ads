@@ -24,6 +24,9 @@ is
    Block_Words : constant := Block_Bytes / 8;
    type Block is array (0 .. Block_Words - 1) of U64;
 
+   type Byte_List is array (Natural range <>) of Byte;
+   subtype Block_As_Bytes is Byte_List (0 .. Block_Bytes - 1);
+
    None : constant := -1;
 
    subtype Slot is Integer range 0 .. Max_Slots - 1;

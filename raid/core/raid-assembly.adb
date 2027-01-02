@@ -19,10 +19,22 @@ package body Raid.Assembly is
       end record;
       Labels : array (Candidate) of Label :=
         (others => (False, 0, 0, 0));
-      Bound  : array (Slot) of Boolean := (others => False);
       Found  : Boolean := False;
       Uid    : U64;
       Ok     : Boolean;
+
+      --  The candidate that is disk D, or None.
+      function Find (D : Slot) return Integer is
+      begin
+         for Item in 0 .. Count - 1 loop
+            if Labels (Item).Valid
+              and then Labels (Item).Uid = S.Disks (D).Uid
+            then
+               return Item;
+            end if;
+         end loop;
+         return None;
+      end Find;
    begin
       Missing := 0;
       for Item in 0 .. Count - 1 loop
@@ -62,27 +74,32 @@ package body Raid.Assembly is
                Result := Split;
                return;
             end if;
-            for D in Slot loop
-               if Ok and then S.Disks (D).State = Working
-                 and then S.Disks (D).Uid = Labels (Item).Uid
-                 --  One generation behind is normal after a power loss.
-                 and then Labels (Item).Generation + 1 >= S.Generation
-               then
-                  if Bound (D) then
-                     Result := Copied_Disk;
-                     return;
-                  end if;
-                  Bound (D) := True;
-                  Bind (Item, D);
-               end if;
-            end loop;
+            --  One generation behind is normal after a power loss.
+            Labels (Item).Valid := Ok
+              and then Labels (Item).Generation + 1 >= S.Generation;
          end if;
       end loop;
 
+      --  Losing a disk may give its number to the one that was replacing it,
+      --  so numbers are bound to disks only after this.
       for D in Slot loop
-         if S.Disks (D).State = Working and then not Bound (D) then
-            Missing := Missing + 1;
+         while S.Disks (D).State = Working and then Find (D) = None loop
             Lose_Disk (S, D);
+         end loop;
+      end loop;
+      for D in Slot loop
+         if S.Disks (D).State = Working then
+            for Item in Find (D) + 1 .. Count - 1 loop
+               if Labels (Item).Valid
+                 and then Labels (Item).Uid = S.Disks (D).Uid
+               then
+                  Result := Copied_Disk;
+                  return;
+               end if;
+            end loop;
+            Bind (Find (D), D);
+         elsif S.Disks (D).State = Failed then
+            Missing := Missing + 1;
          end if;
       end loop;
       if Any_Dead (S) then

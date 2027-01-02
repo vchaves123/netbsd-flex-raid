@@ -17,6 +17,7 @@ package Raid.Assembly is
 
    --  S gets the newest tables. Disks that are absent or late are lost.
    --  Bind is called for each disk in use.
+   --  Missing counts them and those that failed before.
    generic
       with procedure Read_Meta
         (Item : Candidate; Copy : Meta_Copy; Data : out Meta_Buffer;

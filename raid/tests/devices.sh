@@ -49,9 +49,7 @@ gpt destroy $H > /dev/null 2>&1
 dd if=/dev/zero of=/dev/r${H}d bs=64k count=1 2>/dev/null
 # destroy leaves the copy at the end of the disk
 denied 'holds data' create t --type mirror --spares 0 $A $H
-sectors=$(dkctl $H getgeometry 2>/dev/null | awk '/Mediasize/ { print $3 }')
-sectors=${sectors:-$(dmesg | sed -n "s/.*$H: .* x \([0-9]*\) sectors/\1/p" | tail -1)}
-dd if=/dev/zero of=/dev/r${H}d bs=512 seek=$((sectors - 64)) count=64 \
+dd if=/dev/zero of=/dev/r${H}d bs=512 seek=$(($(sectors $H) - 64)) count=64 \
     2>/dev/null
 denied 'confirmation needed' create t --type mirror --spares 0 $A $H
 
@@ -78,8 +76,7 @@ has "$G"
 start "a new disk with the name of the old one"
 # copies of the metadata of a disk, to bring it back under another name
 ends() {				# ends COMMAND: save or load, disk in $1
-	last=$(($(dmesg | sed -n "s/.*$2: .* x \\([0-9]*\\) sectors/\\1/p" |
-	    tail -1) / 128 - 8))
+	last=$(($(sectors $2) / 128 - 8))
 	case $1 in
 	save)	dd if=/dev/r$2d of=head bs=64k count=8
 		dd if=/dev/r$2d of=tail bs=64k skip=$last count=8 ;;

@@ -10,11 +10,10 @@ with Raid;                  use Raid;
 with Raid.Data;             use Raid.Data;
 with Raid.Engine;           use Raid.Engine;
 with Raid.IO;
-with Raid.Parity;
 with Raid.Tables;           use Raid.Tables;
-with Show;
+with Raid.Volume;
 with Store;                 use Store;
-with System.Storage_Elements; use System.Storage_Elements;
+with System;
 with Work;
 
 package body Server is
@@ -50,19 +49,11 @@ package body Server is
      with Import, Convention => C, External_Name => "glue_finish";
    function Glue_Forward (Fd : int; Args : char_array; Length : int) return int
      with Import, Convention => C, External_Name => "glue_forward";
-   procedure Copy (To, From : System.Address; Bytes : size_t)
-     with Import, Convention => C, External_Name => "memcpy";
 
    S : State renames Store.Current;
 
    --  The state before a command, in case it is refused halfway.
    Saved : State;
-
-   --  Last stripe used. Most requests touch the same one several times.
-   Buffer       : Raid.Data.Stripe;
-   Cached       : Boolean := False;
-   Cached_Place : Raid.Data.Place := (None, 0, 0);
-   Single       : Block;
 
    --  At least one background step is done after this many requests. How
    --  much to slow applications down is still an open design question.
@@ -71,91 +62,8 @@ package body Server is
    procedure Update_Size is
    begin
       Glue_Set_Size
-        (Unsigned_64 (Disk_Offset (S.Current.Slices) * Show.Slice_Bytes (S)));
+        (Unsigned_64 (Raid.Volume.Size (S)));
    end Update_Size;
-
-   --  No write is in progress between requests, so all parity is right.
-   procedure Clear_Dirty (Changed : out Boolean) is
-   begin
-      Changed := False;
-      for Id in 0 .. S.Zone_Limit - 1 loop
-         if S.Zones (Id).Dirty then
-            S.Zones (Id).Dirty := False;
-            Changed := True;
-         end if;
-      end loop;
-   end Clear_Dirty;
-
-   --  Read or write part of the volume, which may start or end inside a
-   --  block.
-   procedure Transfer
-     (Writing : Boolean;
-      Offset  : Integer_64;
-      Length  : Unsigned_32;
-      Data    : System.Address;
-      Ok      : in out Boolean)
-   is
-      First   : Disk_Offset := Disk_Offset (Offset);
-      Memory  : System.Address := Data;
-      Left    : Natural := Natural (Length);
-      Inside  : Natural;
-      Count   : Natural;
-      Slice   : Slice_Id;
-      Number  : Natural;
-      Where   : Raid.Data.Place;
-      Matches : Boolean;
-      Changed : Raid.Parity.Flag_List;
-   begin
-      while Left > 0 and then Ok loop
-         Inside := Natural (First mod Block_Bytes);
-         Count := Natural'Min (Left, Block_Bytes - Inside);
-         Slice := Slice_Id
-           (First / Block_Bytes / Disk_Offset (S.Piece_Blocks));
-         Number := Natural
-           (First / Block_Bytes mod Disk_Offset (S.Piece_Blocks));
-         Where := Locate (S, Slice, Number);
-         if Dead (S.Zones (Where.Zone)) then
-            Ok := False;
-            return;
-         end if;
-
-         if Writing then
-            if not S.Zones (Where.Zone).Dirty then
-               S.Zones (Where.Zone).Dirty := True;
-               Commit (S, Ok);
-            end if;
-            if not Cached or else Cached_Place.Zone /= Where.Zone
-              or else Cached_Place.Stripe /= Where.Stripe
-            then
-               Cached := False;
-               Read_Stripe (S, Where.Zone, Where.Stripe, Buffer, Matches, Ok);
-            end if;
-            if Ok then
-               Copy (Buffer.Data (Where.Index)'Address
-                     + Storage_Offset (Inside), Memory, size_t (Count));
-               Changed := (others => False);
-               Changed (Where.Index) := True;
-               Write_Stripe
-                 (S, Where.Zone, Where.Stripe, Buffer, Changed, Ok);
-               Cached := Ok;
-               Cached_Place := Where;
-            end if;
-         elsif Cached and then Cached_Place.Zone = Where.Zone
-           and then Cached_Place.Stripe = Where.Stripe
-         then
-            Copy (Memory, Buffer.Data (Where.Index)'Address
-                  + Storage_Offset (Inside), size_t (Count));
-         else
-            Read_Logical (S, Slice, Number, Single, Ok);
-            Copy (Memory, Single'Address + Storage_Offset (Inside),
-                  size_t (Count));
-         end if;
-
-         First := First + Disk_Offset (Count);
-         Memory := Memory + Storage_Offset (Count);
-         Left := Left - Count;
-      end loop;
-   end Transfer;
 
    --  Run a command sent by another process.
    procedure Serve_Command is
@@ -206,7 +114,7 @@ package body Server is
          S := Saved;
          Paths := Saved_Paths;
       end if;
-      Cached := False;
+      Raid.Volume.Forget;
       Update_Size;
    end Serve_Command;
 
@@ -225,7 +133,7 @@ package body Server is
       procedure Background_Step is
       begin
          Requests := 0;
-         Clear_Dirty (Changed);
+         Raid.Volume.Clear_Marks (S, Changed);
          Next (S, A);
          if A.Kind in Nothing | Blocked then
             Work_Left := False;
@@ -233,7 +141,7 @@ package body Server is
                Commit (S, Ok);
             end if;
          else
-            Cached := False;
+            Raid.Volume.Forget;
             Work.Perform (A);
             Update_Size;
          end if;
@@ -247,6 +155,7 @@ package body Server is
          Work.Perform (A);
       end loop;
 
+      Raid.Volume.Start;
       Update_Size;
       Error := Glue_Start
         (To_C (Name), To_C (Socket_Path (Name)), int (Major));
@@ -266,7 +175,16 @@ package body Server is
             when No_Event =>
                Background_Step;
             when Read_Event | Write_Event =>
-               Transfer (What = Write_Event, Offset, Length, Data, Ok);
+               declare
+                  Bytes : Byte_List (0 .. Natural (Length) - 1)
+                    with Import, Address => Data;
+               begin
+                  if What = Write_Event then
+                     Raid.Volume.Write (S, Disk_Offset (Offset), Bytes, Ok);
+                  else
+                     Raid.Volume.Read (S, Disk_Offset (Offset), Bytes, Ok);
+                  end if;
+               end;
                Glue_Reply (if Ok then 0 else 1);
                Requests := Requests + 1;
                if Work_Left and then Requests >= Requests_Per_Step then
@@ -291,7 +209,7 @@ package body Server is
       end loop;
 
       Ok := True;
-      Clear_Dirty (Changed);
+      Raid.Volume.Clear_Marks (S, Changed);
       Commit (S, Ok);
       Glue_Finish;
       Check_IO (Ok);

@@ -139,6 +139,19 @@ for victim in disk2.img disk5.img; do
 	has 'State: +ok'
 done
 
+start "the old disk disappears while it is being replaced"
+for lost in 2 6 "2 6"; do
+	disks 7
+	ok create data --type raid6 --spares 0 --piece 64K $(names 0 5) --yes
+	ok write data --all
+	ok replace data disk2.img disk6.img --yes --steps 3
+	for d in $lost; do rm disk$d.img; done
+	intact
+	ok resume data
+	intact
+	rm -f disk*.img
+done
+
 start "replace refusals"
 disks 5 1920
 disk 9 1280

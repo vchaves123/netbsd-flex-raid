@@ -1,6 +1,5 @@
-# The read-only module with real disks. ERASES THE DISKS GIVEN. Run as root
-# from raid/, after make here and in module/, with the corrected pud module
-# loaded (it is used to put files on the array) and flexraid not loaded:
+# The module with real disks. ERASES THE DISKS GIVEN. Run as root from raid/,
+# after make here and in module/, with flexraid not loaded:
 #	sh ../module/tests/run.sh sd1 sd2 sd3 sd4 sd5 sd6 sd7 sd8
 PATH=/sbin:/usr/sbin:$PATH
 [ $# -ge 8 ] || { echo "usage: sh run.sh DISK... (8 disks)"; exit 2; }
@@ -12,7 +11,6 @@ ALL="$*"
 A=$1 B=$2 C=$3 D=$4 E=$5 F=$6 G=$7 H=$8
 M=$WORK/mnt
 mkdir "$M"
-server=
 cleanup() {
 	cd /
 	umount "$M" 2>/dev/null
@@ -22,7 +20,6 @@ cleanup() {
 	fi
 	"$RAID" detach t > /dev/null 2>&1
 	modunload flexraid 2>/dev/null
-	[ -n "$server" ] && kill "$server" 2>/dev/null && wait "$server"
 	rm -rf "$WORK"
 }
 trap cleanup EXIT
@@ -50,19 +47,8 @@ free() {
 volume() {				# checksum of the whole volume
 	dd if=/dev/rflex-t bs=${1:-1m} 2>/dev/null | cksum -a sha256
 }
-# The first 32 MiB and the last MiB of each disk: both copies of the tables,
-# the journal area and the first pieces.
-disks_sum() {
-	for d in $ALL; do
-		last=$(($(dmesg | sed -n "s/.*$d: .* x \\([0-9]*\\) sectors/\\1/p" |
-		    tail -1) / 2048 - 1))
-		dd if=/dev/r${d}d bs=1m count=32
-		dd if=/dev/r${d}d bs=1m skip=$last
-	done 2>/dev/null | cksum -a sha256
-}
 ends() {				# ends save|load|clear DISK [FILE]
-	last=$(($(dmesg | sed -n "s/.*$2: .* x \\([0-9]*\\) sectors/\\1/p" |
-	    tail -1) / 128 - 8))
+	last=$(($(sectors $2) / 128 - 8))
 	case $1 in
 	save)	dd if=/dev/r$2d of=$3.head bs=64k count=8
 		dd if=/dev/r$2d of=$3.tail bs=64k skip=$last count=8 ;;
@@ -72,16 +58,40 @@ ends() {				# ends save|load|clear DISK [FILE]
 		dd if=/dev/zero of=/dev/r$2d bs=64k seek=$last count=8 ;;
 	esac 2>/dev/null
 }
-compare() {				# the files on the array are right
-	run mount -t ffs -r /dev/flex-t "$M"
-	for f in "$SOURCE"/*.h; do
-		CHECKS=$((CHECKS + 1))
-		cmp -s "$f" "$M/${f##*/}" || { fail "${f##*/} differs"; break; }
+files() {				# the files on the array are right
+	for set in "$M"/set*; do
+		for f in "$SOURCE"/*.h; do
+			CHECKS=$((CHECKS + 1))
+			cmp -s "$f" "$set/${f##*/}" || {
+				fail "$set/${f##*/} differs"
+				return
+			}
+		done
 	done
-	refuse 'in use' "$RAID" detach t
-	refuse 'busy' modunload flexraid
-	run umount "$M"
 }
+copy() {				# copy N: write a set of files
+	run mkdir "$M/set$1"
+	run cp "$SOURCE"/*.h "$M/set$1/"
+}
+intact() {				# parity is right, no mark is left
+	run "$RAID" check t --parity
+	has '^Parity: +[0-9]+ stripes ok, 0 bad'
+}
+attach() {
+	run "$RAID" attach t
+}
+detach() {
+	run "$RAID" detach t
+}
+create() {				# create TYPE SPARES SIZE DISK...
+	free
+	type=$1 spares=$2 size=$3
+	shift 3
+	run "$RAID" create t --type $type --spares $spares --piece 16M \
+	    --size $size "$@" --yes
+}
+
+cc -O2 -Wall -o "$WORK/stress" "$here/../module/tests/stress.c" || exit 1
 
 start "without an array"
 free
@@ -94,77 +104,144 @@ run modload "$KMOD"
 refuse 'not attached' "$RAID" detach t
 refuse 'no array named' "$RAID" attach t
 
-start "files written through raid serve"
-run "$RAID" create t --type raid5 --spares 0 --piece 16M --size 200M \
-    $A $B $C $D --yes
-"$RAID" serve t > log 2>&1 &
-server=$!
-for try in 1 2 3 4 5 6 7 8 9 10; do
-	grep -q Serving log && break
-	sleep 1
-done
+start "files"
+create raid5 0 200M $A $B $C $D
+attach
+echo "    $(cat out)"
 run newfs -O 2 /dev/rflex-t
+for options in "" "-o log"; do
+	run mount -t ffs $options /dev/flex-t "$M"
+	copy 1
+	refuse 'in use' "$RAID" detach t
+	refuse 'busy' modunload flexraid
+	refuse 'already has' "$RAID" attach t
+	refuse 'in use' "$RAID" fail t $B --yes
+	run umount "$M"
+	run fsck_ffs -f -n /dev/rflex-t
+	CHECKS=$((CHECKS + 1))
+	grep -q "UNEXPECTED\|INCONSISTENCY\|BAD" out && fail "fsck: $(cat out)"
+	detach				# nothing stays in the cache
+	attach
+	run mount -t ffs /dev/flex-t "$M"
+	files
+	run rm -r "$M/set1"
+	run umount "$M"
+done
 run mount -t ffs /dev/flex-t "$M"
-run cp "$SOURCE"/*.h "$M/"
+copy 2
 run umount "$M"
 want=$(volume)
-run "$RAID" stop t
-wait $server
-server=
-before=$(disks_sum)
-
-start "the same files through the module"
-run "$RAID" attach t
-echo "    $(cat out)"
-compare
-same "volume" "$want" "$(volume)"
 same "volume, odd requests" "$want" "$(volume 50688)"
-refuse 'Read-only\|read-only' dd if=/dev/zero of=/dev/rflex-t bs=64k count=1
-refuse 'Read-only\|read-only' mount -t ffs /dev/flex-t "$M"
-refuse 'already has' "$RAID" attach t
-refuse 'in use' "$RAID" fail t $B --yes
-run "$RAID" detach t
+detach
 refuse 'not attached' "$RAID" detach t
-same "the disks, which must not be written," "$before" "$(disks_sum)"
+intact
 for i in 1 2 3 4 5; do
-	run "$RAID" attach t
-	run "$RAID" detach t
+	attach
+	detach
 done
 
 start "a disk is missing"
 ends save $B b
 ends clear $B
-run "$RAID" attach t
+attach
 has 'without 1 of its disks'
-compare
 same "volume without a disk" "$want" "$(volume)"
-run "$RAID" detach t
+detach
+ends load $B b				# nothing was written: still good
+attach
+has 'is ready\.$'
+detach
+ends clear $B
+attach
+run mount -t ffs /dev/flex-t "$M"
+files
+copy 3
+run umount "$M"
+detach
+ends load $B b				# now it is late
+attach
+has 'without 1 of its disks'
+run mount -t ffs -r /dev/flex-t "$M"
+files
+run umount "$M"
+detach
 ends save $C c
 ends clear $C
-refuse . "$RAID" attach t
-echo "    $(tail -1 out)"
+refuse 'missing' "$RAID" attach t
 ends load $C c
-ends load $B b
-run "$RAID" attach t
-has 'read only\.$'
-run "$RAID" detach t
+ends clear $B
+run "$RAID" replace t 1 $E --yes	# the rebuilt disk is right as well
+intact
 
-start "RAID 6 and mirror"
-for type in raid6 mirror; do
-	free
-	run "$RAID" create t --type $type --spares 1 --piece 16M --size 200M \
-	    $ALL --yes
-	run "$RAID" write t --all
-	run "$RAID" attach t
+start "a disk disappears while it is being replaced"
+for lost in "$B" "$E" "$B $E"; do
+	create raid6 0 200M $A $B $C $D
+	attach
+	run "$WORK/stress" /dev/rflex-t 7 500
 	want=$(volume)
-	run "$RAID" detach t
-	run "$RAID" fail t $D --yes	# the spare takes over
-	ends clear $E
-	[ $type = raid6 ] && ends clear $F
-	run "$RAID" attach t
-	same "$type without disks" "$want" "$(volume)"
-	run "$RAID" detach t
+	detach
+	run "$RAID" replace t $B $E --yes --steps 3
+	for d in $lost; do ends clear $d; done
+	attach
+	same "volume without $lost" "$want" "$(volume)"
+	run "$WORK/stress" /dev/rflex-t 8 300
+	detach
+	intact
 done
+
+start "random writes"
+seed=1
+random() {				# random REQUESTS
+	attach
+	run "$WORK/stress" /dev/rflex-t $seed $1
+	want=$(volume)
+	detach
+	attach
+	same "volume after attaching again" "$want" "$(volume)"
+	detach
+	seed=$((seed + 1))
+}
+for type in "raid5 0" "raid6 0" "mirror 0"; do
+	create $type 80M $A $B $C $D $E $F
+	random 3000
+	intact
+	ends clear $C
+	random 1500
+	if [ "$type" = "raid6 0" ]; then
+		ends clear $F
+		random 1500
+	fi
+done
+
+start "stopped in the middle of writes"
+create raid5 0 80M $A $B $C $D
+attach
+run dd if=/dev/urandom of=/dev/rflex-t bs=64k count=100
+want=$(volume)
+detach
+# Tables with the mark of unfinished writes, as a power loss leaves them.
+attach
+dd if=/dev/rflex-t bs=64k count=1 of=first 2>/dev/null
+(
+	dd if=first bs=64k 2>/dev/null
+	for d in $A $B $C $D; do ends save $d $d; done
+) > /dev/rflex-t
+detach
+# Wrong parity on the first stripe, after the tables and the journal area.
+dd if=/dev/urandom of=/dev/r${D}d bs=64k seek=264 count=1 2>/dev/null
+refuse ' 1 bad' "$RAID" check t --parity
+for d in $A $B $C $D; do ends load $d $d; done
+ends clear $A
+refuse 'unfinished' "$RAID" attach t
+ends load $A $A
+attach
+same "volume" "$want" "$(volume)"
+detach
+intact
+ends clear $A				# the recomputed parity is the right one
+attach
+same "volume without a disk" "$want" "$(volume)"
+detach
 
 start "a mirror used in two halves"
 free

@@ -250,12 +250,25 @@ package body Store is
       Paths := (others => To_Unbounded_String ("(not found)"));
       Scan (Connect'Access);
       for D in Slot loop
-         if Current.Disks (D).State = Working
+         while Current.Disks (D).State = Working
            and then not Disk_Files.Attached (D)
-         then
-            Missing (D) := True;
+         loop
+            if D = Current.Swap_From then
+               --  The disk that was replacing it takes its number.
+               declare
+                  New_Disk : constant Slot := Current.Swap_To;
+               begin
+                  if Disk_Files.Attached (New_Disk) then
+                     Promote (D, New_Disk);
+                     Late (D) := Late (New_Disk);
+                     Late (New_Disk) := False;
+                  end if;
+               end;
+            else
+               Missing (D) := D /= Current.Swap_To;
+            end if;
             Lose_Disk (Current, D);
-         end if;
+         end loop;
       end loop;
       if Write then
          for D in Slot loop

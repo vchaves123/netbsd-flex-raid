@@ -24,6 +24,7 @@ package body Options is
                   raise Usage_Error with "unknown option " & Item;
                elsif Item = "--yes" or else Item = "--all"
                  or else Item = "--sync" or else Item = "--parity"
+                 or else Item = "--preview"
                then
                   Values.Include (Item, "");
                elsif I = Command_Line.Last_Index then

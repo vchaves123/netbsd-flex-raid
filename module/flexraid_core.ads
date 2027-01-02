@@ -22,8 +22,29 @@ package Flexraid_Core is
    procedure Name (Text : System.Address; Length : int)
      with Export, Convention => C, External_Name => "flex_core_name";
 
-   --  Read one block of the volume. Returns an errno value.
-   function Read (Number : Raid.Disk_Offset; Data : System.Address) return int
+   --  Make P and Q right again in zones with unfinished writes. Call once,
+   --  before any write. Like the functions below, returns an errno value.
+   function Recover return int
+     with Export, Convention => C, External_Name => "flex_core_recover";
+
+   function Read
+     (Offset : Raid.Disk_Offset; Data : System.Address; Length : int)
+      return int
      with Export, Convention => C, External_Name => "flex_core_read";
+
+   --  After a failure nothing more is written until the array is attached
+   --  again: the marks of unfinished writes must stay on the disks.
+   function Write
+     (Offset : Raid.Disk_Offset; Data : System.Address; Length : int)
+      return int
+     with Export, Convention => C, External_Name => "flex_core_write";
+
+   --  Return only when what was written would survive a power loss.
+   function Flush return int
+     with Export, Convention => C, External_Name => "flex_core_flush";
+
+   --  No write is in progress: remove the marks of unfinished writes.
+   function Clean return int
+     with Export, Convention => C, External_Name => "flex_core_clean";
 
 end Flexraid_Core;

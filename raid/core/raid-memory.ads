@@ -17,6 +17,11 @@ package Raid.Memory is
       Source   : Raid.Data.Stripe;
       Output   : Raid.Data.Stripe;
       Transfer : Block;
+      --  Used by Raid.Volume: the last stripe, the last block read, and how
+      --  a block changed.
+      Held        : Raid.Data.Stripe;
+      Single      : Block;
+      Delta_Block : Block;
       --  Tables to try a plan on, or read from a disk while assembling.
       Trial    : Tables.State;
       Edge     : Edges;

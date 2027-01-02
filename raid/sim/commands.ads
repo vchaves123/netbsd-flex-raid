@@ -3,6 +3,7 @@ package Commands is
 
    --  The user did not confirm.
    Cancelled : exception;
+   Previewed : exception;
 
    --  Run the command in Options.Command_Line and report errors. Returns the exit
    --  status.
@@ -34,11 +35,13 @@ package Commands is
      & "  wipe DISK [--yes]" & NL
      & "DISK is a file in DIRECTORY, a whole disk such as sd1, or a disk number"
      & NL & "shown by status." & NL
+     & "add, remove, convert, set and resize take --preview, to show the result and"
+     & NL & "the exact new size without changing anything." & NL
      & "Commands that move data also take --steps N, to stop early." & NL
      & "These and write take --crash-after N, to simulate a power loss during"
      & NL & "write number N. Continue with resume." & NL
      & "attach gives an array of whole disks to the kernel module, which makes it"
-     & NL & "a read-only disk, /dev/flex-NAME." & NL
+     & NL & "a disk, /dev/flex-NAME." & NL
      & "serve makes the array a disk, /dev/flex-NAME. It needs root and the pud"
      & NL & "module. With --cuts it also saves copies of the disks as a power loss"
      & NL & "would leave them, about every N writes. Other commands for the array then run in the server.";

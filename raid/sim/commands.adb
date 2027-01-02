@@ -31,12 +31,17 @@ package body Commands is
    end Expect;
 
    --  Without a terminal there is nobody to ask, so a script needs --yes.
+   --  Only show what a change would do. Works while the array is in use.
+   function Previewing return Boolean is (Has ("--preview"));
+
    procedure Confirm is
       function Isatty (Fd : Interfaces.C.int) return Interfaces.C.int
         with Import, Convention => C, External_Name => "isatty";
       use type Interfaces.C.int;
    begin
-      if Has ("--yes") then
+      if Previewing then
+         raise Previewed;
+      elsif Has ("--yes") then
          return;
       end if;
       if Serving then
@@ -62,6 +67,14 @@ package body Commands is
 
    function Volume_Image (Slices : Natural) return String is
      (Size_Image (Disk_Offset (Slices) * Slice_Bytes (S)));
+
+   --  The same size in the units that other programs ask for.
+   function Exact_Image (Bytes : Disk_Offset) return String is
+     (Size_Image (Bytes) & " ="
+      & Disk_Offset'Image (Bytes / 2 ** 20) & " MiB ="
+      & Disk_Offset'Image (Bytes / 1024) & " KiB ="
+      & Disk_Offset'Image (Bytes / 512) & " sectors ="
+      & Disk_Offset'Image (Bytes) & " bytes");
 
    function Spares_Image (Spares, Disks : Natural) return String is
      (Image (Spares) & " (recommended: "
@@ -114,6 +127,8 @@ package body Commands is
 
    Work_Options : constant String := 
      " --yes --steps --crash-after --sync ";
+
+   Change_Options : constant String := Work_Options & "--preview ";
 
    --  From here on, count writes towards the simulated power loss.
    procedure Arm_Crash is
@@ -663,12 +678,30 @@ package body Commands is
       Room := Raid.Layout.Capacity
         (Kind, Disks, Spares, S.Pieces - S.Slack, T.Width);
       if Old.Slices > Room then
+         declare
+            Bytes : constant Disk_Offset :=
+              Disk_Offset (Room) * Slice_Bytes (S);
+         begin
+            Line ("Volume now", Volume_Image (Old.Slices));
+            Line ("Size left", Exact_Image (Bytes));
+            New_Line;
+            Put_Line ("The volume must be made smaller first:");
+            Put_Line ("  1. unmount it, and shrink the file system. For FFSv1:");
+            Put_Line ("     resize_ffs -y -s" & Disk_Offset'Image (Bytes / 512)
+                      & " /dev/rflex-" & S.Name (1 .. S.Name_Last));
+            Put_Line ("     fsck_ffs -f /dev/rflex-"
+                      & S.Name (1 .. S.Name_Last));
+            Put_Line ("  2. raid resize " & Arg (1) & " --size"
+                      & Disk_Offset'Image (Bytes / 1024) & "K");
+            Put_Line ("  3. repeat this command"
+                      & (if Previewing then " without --preview" else ""));
+         end;
+         if Previewing then
+            raise Previewed;
+         end if;
          raise Refused with "the volume has " & Volume_Image (Old.Slices)
            & " and the result holds " & Volume_Image (Room)
-           & "; shrink the file system, then run: raid resize " & Arg (1)
-           & " --size"
-           & Disk_Offset'Image
-               (Disk_Offset (Room) * Slice_Bytes (S) / 1024) & "K";
+           & "; shrink the file system first";
       end if;
       --  A volume that used all the space keeps using all of it.
       if Old.Slices = Old_Capacity then
@@ -695,6 +728,10 @@ package body Commands is
       Line ("Capacity", Change (Volume_Image (Old.Slices),
                                 Volume_Image (T.Slices))
             & (if T.Slices = Old.Slices then "" else " when finished"));
+      if Previewing then
+         Line ("Exactly", Exact_Image (Disk_Offset (T.Slices)
+                                       * Slice_Bytes (S)));
+      end if;
       Line ("Work",
             (if Steps (Result) = 0 then "none"
              elsif Result.Copied >= Old.Slices then "rewrite all data"
@@ -713,12 +750,12 @@ package body Commands is
       Before, Room : Natural;
       Target       : Any_Slot;
    begin
-      Parse (Work_Options & "--spares ");
+      Parse (Change_Options & "--spares ");
       if Natural (Arguments.Length) < 2 then
          raise Usage_Error with "expected an array name and its new disks";
       end if;
       Check_Repeated (2);
-      Load (Arg (1), Write => True);
+      Load (Arg (1), Write => not Previewing);
       Check_Ready;
       Before := Disk_Count (S);
       Room := Capacity_Now;
@@ -745,12 +782,12 @@ package body Commands is
       Before, Room : Natural;
       D            : Slot;
    begin
-      Parse (Work_Options);
+      Parse (Change_Options);
       if Natural (Arguments.Length) < 2 then
          raise Usage_Error with "expected an array name and the disks to "
            & "remove";
       end if;
-      Load (Arg (1), Write => True);
+      Load (Arg (1), Write => not Previewing);
       Check_Ready;
       Before := Disk_Count (S);
       Room := Capacity_Now;
@@ -768,12 +805,12 @@ package body Commands is
 
    procedure Convert is
    begin
-      Parse (Work_Options & "--type ");
+      Parse (Change_Options & "--type ");
       Expect (1, "an array name");
       if not Has ("--type") then
          raise Usage_Error with "--type is required: mirror, raid5 or raid6";
       end if;
-      Load (Arg (1), Write => True);
+      Load (Arg (1), Write => not Previewing);
       Check_Ready;
       if Options.Kind ("--type") = S.Current.Kind then
          raise Refused with "the array is already "
@@ -786,12 +823,12 @@ package body Commands is
 
    procedure Set is
    begin
-      Parse (Work_Options & "--spares --max-width ");
+      Parse (Change_Options & "--spares --max-width ");
       Expect (1, "an array name");
       if not Has ("--spares") and then not Has ("--max-width") then
          raise Usage_Error with "use --spares or --max-width";
       end if;
-      Load (Arg (1), Write => True);
+      Load (Arg (1), Write => not Previewing);
       Check_Ready;
       Reorganize
         (S.Current.Kind, Number ("--spares", S.Current.Spares),
@@ -803,12 +840,12 @@ package body Commands is
       Slices : Disk_Offset;
       Result : Summary;
    begin
-      Parse (Work_Options & "--size ");
+      Parse (Change_Options & "--size ");
       Expect (1, "an array name");
       if not Has ("--size") then
          raise Usage_Error with "--size is required";
       end if;
-      Load (Arg (1), Write => True);
+      Load (Arg (1), Write => not Previewing);
       Check_Ready;
       --  Round up, so that a file system of this size always fits.
       Slices := (Size ("--size", 0) + Slice_Bytes (S) - 1) / Slice_Bytes (S);
@@ -823,8 +860,9 @@ package body Commands is
       end if;
       Line ("Volume", Volume_Image (S.Current.Slices) & " -> "
             & Volume_Image (Natural (Slices)));
+      Line ("New size", Exact_Image (Slices * Slice_Bytes (S)));
       if Slices < Disk_Offset (S.Current.Slices) then
-         if Device_In_Use then
+         if Device_In_Use and then not Previewing then
             raise Refused with "the device is in use; unmount it first";
          end if;
          Line ("Warning", "shrink the file system first; everything beyond "
@@ -1017,6 +1055,10 @@ package body Commands is
       when Cancelled =>
          Report ("cancelled; nothing was changed");
          return 1;
+      when Previewed =>
+         New_Line;
+         Put_Line ("Preview only: nothing was changed.");
+         return 0;
       when Served_Elsewhere =>
          return Server.Forward;
    end Execute;

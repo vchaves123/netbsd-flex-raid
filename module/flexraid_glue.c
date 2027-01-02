@@ -1,7 +1,6 @@
 /*
  * Thin C layer between the NetBSD kernel and the RAID core in Ada. It owns
- * the device, the disks and the thread that runs the core. Only one array,
- * and only reading.
+ * the device, the disks and the thread that runs the core. Only one array.
  *
  * The core is not reentrant. It is called while an array is being attached,
  * and after that only by the thread.
@@ -34,6 +33,7 @@ MODULE(MODULE_CLASS_DRIVER, flexraid, NULL);
 
 #define BLOCK	65536		/* Block_Bytes in raid.ads */
 #define META	524288		/* Meta_Bytes in raid.ads */
+#define IDLE_SECONDS	5
 CTASSERT(BLOCK <= MAXPHYS);
 
 /* Implemented in flexraid_core.adb. */
@@ -43,7 +43,11 @@ int	flex_core_assemble(int);
 int	flex_core_missing(void);
 int64_t	flex_core_size(void);
 void	flex_core_name(char *, int);
-int	flex_core_read(int64_t, void *);
+int	flex_core_recover(void);
+int	flex_core_read(int64_t, void *, int);
+int	flex_core_write(int64_t, void *, int);
+int	flex_core_flush(void);
+int	flex_core_clean(void);
 
 /* Called from Ada. */
 void	*flex_allocate(int64_t);
@@ -51,6 +55,9 @@ void	flex_free(void *, int64_t);
 int	flex_read_meta(int, int, void *);
 void	flex_bind(int, int);
 int	flex_read_block(int, int64_t, void *);
+int	flex_write_block(int, int64_t, void *);
+int	flex_write_meta(int, int, void *, int);
+int	flex_flush_disks(void);
 void	__gnat_last_chance_handler(const char *, int) __dead;
 
 struct flex_disk {
@@ -64,6 +71,12 @@ static struct {
 	bool		changing;	/* being attached or detached */
 	bool		attached;
 	bool		stop;
+	bool		written;	/* since the last cleaning */
+	bool		broken;		/* a write failed */
+	bool		clean_now;	/* asked together with a flush */
+	unsigned	flush_asked;	/* flushes, counted */
+	unsigned	flush_done;
+	int		flush_error;	/* of the last one */
 	bool		block_open;
 	bool		raw_open;
 	struct bufq_state *queue;
@@ -73,7 +86,6 @@ static struct {
 	int64_t		size;
 	char		name[40];
 	struct flex_disk disk[FLEX_DISKS];	/* by disk number */
-	uint8_t		*bounce;		/* one block, for the thread */
 } sc;
 
 /* Disks offered while attaching, before their numbers are known. */
@@ -106,23 +118,29 @@ flex_free(void *memory, int64_t size)
  */
 
 static int
-disk_io(struct flex_disk *d, int64_t offset, void *data, int flags)
+disk_io(struct flex_disk *d, int64_t offset, void *data, int length, int flags)
 {
 	struct buf *bp;
 	int error;
 
 	if (d->vp == NULL)
 		return ENXIO;
-	if (offset < 0 || offset % DEV_BSIZE != 0 || offset > d->size - BLOCK)
+	if (offset < 0 || offset % DEV_BSIZE != 0 || 
+	    length % DEV_BSIZE != 0 || offset > d->size - length)
 		return EINVAL;
 	bp = getiobuf(d->vp, true);
 	bp->b_cflags |= BC_BUSY;
 	bp->b_flags = flags;
 	bp->b_data = data;
-	bp->b_bcount = bp->b_bufsize = bp->b_resid = BLOCK;
+	bp->b_bcount = bp->b_bufsize = bp->b_resid = length;
 	bp->b_dev = d->vp->v_rdev;
 	bp->b_blkno = bp->b_rawblkno = offset / DEV_BSIZE;
 	BIO_SETPRIO(bp, BPRIO_TIMELIMITED);
+	if (!(flags & B_READ)) {
+		mutex_enter(d->vp->v_interlock);
+		d->vp->v_numoutput++;
+		mutex_exit(d->vp->v_interlock);
+	}
 	VOP_STRATEGY(d->vp, bp);
 	error = biowait(bp);
 	if (error == 0 && bp->b_resid != 0)
@@ -136,7 +154,59 @@ flex_read_block(int number, int64_t offset, void *data)
 {
 
 	KASSERT(number >= 0 && number < FLEX_DISKS);
-	return disk_io(&sc.disk[number], offset, data, B_READ);
+	return disk_io(&sc.disk[number], offset, data, BLOCK, B_READ);
+}
+
+int
+flex_write_block(int number, int64_t offset, void *data)
+{
+
+	KASSERT(number >= 0 && number < FLEX_DISKS);
+	return disk_io(&sc.disk[number], offset, data, BLOCK, B_WRITE);
+}
+
+static int64_t
+meta_offset(struct flex_disk *d, int copy)
+{
+
+	return copy == 0 ? 0 : d->size / BLOCK * BLOCK - META;
+}
+
+int
+flex_write_meta(int number, int copy, void *data, int length)
+{
+	struct flex_disk *d = &sc.disk[number];
+	int done, count, error = 0;
+
+	length = roundup(length, DEV_BSIZE);
+	for (done = 0; done < length && error == 0; done += count) {
+		count = MIN(length - done, BLOCK);
+		error = disk_io(d, meta_offset(d, copy) + done,
+		    (char *)data + done, count, B_WRITE);
+	}
+	return error;
+}
+
+/* Empty the write cache of every disk. */
+int
+flex_flush_disks(void)
+{
+	int i, e, error = 0;
+	int force = 1;
+
+	for (i = 0; i < FLEX_DISKS; i++) {
+		if (sc.disk[i].vp == NULL)
+			continue;
+		e = VOP_IOCTL(sc.disk[i].vp, DIOCCACHESYNC, &force, FWRITE,
+		    NOCRED);
+		/* ENODEV: the disk has no cache to empty. */
+		if (e != 0 && e != ENODEV) {
+			printf("flexraid: disk %d: cache flush failed (%d)\n",
+			    i, e);
+			error = e;
+		}
+	}
+	return error;
 }
 
 int
@@ -148,10 +218,10 @@ flex_read_meta(int candidate, int copy, void *data)
 
 	if (d->size < 2 * META)
 		return EINVAL;
-	offset = copy == 0 ? 0 : d->size / BLOCK * BLOCK - META;
+	offset = meta_offset(d, copy);
 	for (i = 0; i < META / BLOCK && error == 0; i++)
 		error = disk_io(d, offset + i * BLOCK,
-		    (char *)data + i * BLOCK, B_READ);
+		    (char *)data + i * BLOCK, BLOCK, B_READ);
 	return error;
 }
 
@@ -208,18 +278,22 @@ static void
 serve(struct buf *bp)
 {
 	int64_t offset = (int64_t)bp->b_blkno * DEV_BSIZE;
-	size_t done = 0, count, inside;
-	int error = 0;
+	int error;
 
-	while (done < bp->b_bcount && error == 0) {
-		inside = offset % BLOCK;
-		count = MIN(bp->b_bcount - done, BLOCK - inside);
-		error = flex_core_read(offset / BLOCK, sc.bounce);
-		if (error == 0)
-			memcpy((char *)bp->b_data + done, sc.bounce + inside,
-			    count);
-		done += count;
-		offset += count;
+	if (bp->b_flags & B_READ)
+		error = flex_core_read(offset, bp->b_data, bp->b_bcount);
+	else {
+		error = flex_core_write(offset, bp->b_data, bp->b_bcount);
+		if (error == 0 && (bp->b_flags & B_MEDIA_FUA))
+			error = flex_core_flush();
+		mutex_enter(&sc.lock);
+		sc.written = true;
+		if (error != 0 && !sc.broken) {
+			sc.broken = true;
+			printf("flexraid: array %s: a write failed; no more "
+			    "writes until it is attached again\n", sc.name);
+		}
+		mutex_exit(&sc.lock);
 	}
 	bp->b_error = error;
 	bp->b_resid = error == 0 ? 0 : bp->b_bcount;
@@ -230,21 +304,64 @@ static void
 flex_thread(void *arg)
 {
 	struct buf *bp;
+	unsigned asked;
+	bool clean;
+	int error;
 
 	mutex_enter(&sc.lock);
 	for (;;) {
-		bp = bufq_get(sc.queue);
-		if (bp != NULL) {
+		if (sc.flush_asked != sc.flush_done) {
+			/* Covers the writes that had ended when it was asked. */
+			asked = sc.flush_asked;
+			clean = sc.clean_now;
+			sc.clean_now = false;
+			if (clean)
+				sc.written = false;
+			mutex_exit(&sc.lock);
+			error = clean ? flex_core_clean() : flex_core_flush();
+			mutex_enter(&sc.lock);
+			sc.flush_error = error;
+			sc.flush_done = asked;
+			cv_broadcast(&sc.cv);
+		} else if ((bp = bufq_get(sc.queue)) != NULL) {
 			mutex_exit(&sc.lock);
 			serve(bp);
 			mutex_enter(&sc.lock);
 		} else if (sc.stop)
 			break;
-		else
+		else if (!sc.written || sc.broken)
 			cv_wait(&sc.cv, &sc.lock);
+		else if (cv_timedwait(&sc.cv, &sc.lock, IDLE_SECONDS * hz) ==
+		    EWOULDBLOCK) {
+			/* Nothing for a while: a power loss now is harmless. */
+			sc.written = false;
+			mutex_exit(&sc.lock);
+			(void)flex_core_clean();
+			mutex_enter(&sc.lock);
+		}
 	}
 	mutex_exit(&sc.lock);
+	(void)flex_core_clean();
 	kthread_exit(0);
+}
+
+/* Ask the thread to make everything durable, and wait. */
+static int
+flush(bool clean)
+{
+	unsigned ticket;
+	int error;
+
+	mutex_enter(&sc.lock);
+	ticket = ++sc.flush_asked;
+	if (clean)
+		sc.clean_now = true;
+	cv_broadcast(&sc.cv);
+	while ((int)(sc.flush_done - ticket) < 0)
+		cv_wait(&sc.cv, &sc.lock);
+	error = sc.flush_error;
+	mutex_exit(&sc.lock);
+	return error;
 }
 
 /*
@@ -310,7 +427,14 @@ flex_attach(struct flex_attach *fa)
 	flex_core_name(sc.name, sizeof(sc.name) - 1);
 	memcpy(fa->fa_name, sc.name, sizeof(fa->fa_name));
 
-	sc.stop = false;
+	if ((error = flex_core_recover()) != 0) {
+		disks_close(sc.disk);
+		flex_core_finish();
+		end_change(false);
+		return error;
+	}
+	sc.stop = sc.written = sc.broken = sc.clean_now = false;
+	sc.flush_asked = sc.flush_done = 0;
 	error = kthread_create(PRI_NONE, KTHREAD_MUSTJOIN, NULL, flex_thread,
 	    NULL, &sc.thread, "flexraid");
 	if (error != 0) {
@@ -320,7 +444,7 @@ flex_attach(struct flex_attach *fa)
 		return error;
 	}
 	end_change(true);
-	printf("flexraid: array %s attached, read only, %" PRId64 " MiB\n",
+	printf("flexraid: array %s attached, %" PRId64 " MiB\n",
 	    sc.name, sc.size >> 20);
 	return 0;
 
@@ -373,8 +497,6 @@ flex_open(dev_t dev, int flags, int fmt, struct lwp *l)
 	mutex_enter(&sc.lock);
 	if (!sc.attached)
 		error = ENXIO;
-	else if (flags & FWRITE)
-		error = EROFS;
 	else if (fmt == S_IFBLK)
 		sc.block_open = true;
 	else
@@ -386,9 +508,16 @@ flex_open(dev_t dev, int flags, int fmt, struct lwp *l)
 static int
 flex_close(dev_t dev, int flags, int fmt, struct lwp *l)
 {
+	bool written;
 
 	if (minor(dev) != FLEX_VOLUME)
 		return 0;
+	/* Also how a normal shutdown leaves the array clean. */
+	mutex_enter(&sc.lock);
+	written = sc.written;
+	mutex_exit(&sc.lock);
+	if (written)
+		(void)flush(true);
 	mutex_enter(&sc.lock);
 	if (fmt == S_IFBLK)
 		sc.block_open = false;
@@ -405,8 +534,6 @@ flex_strategy(struct buf *bp)
 	bp->b_resid = bp->b_bcount;
 	if (minor(bp->b_dev) != FLEX_VOLUME)
 		bp->b_error = ENXIO;
-	else if (!(bp->b_flags & B_READ))
-		bp->b_error = EROFS;
 	else if (bp->b_blkno < 0 || bp->b_bcount % DEV_BSIZE != 0)
 		bp->b_error = EINVAL;
 	else if (bounds_check_with_mediasize(bp, DEV_BSIZE,
@@ -429,6 +556,15 @@ flex_read(dev_t dev, struct uio *uio, int flags)
 	if (minor(dev) != FLEX_VOLUME)
 		return ENXIO;
 	return physio(flex_strategy, NULL, dev, B_READ, minphys, uio);
+}
+
+static int
+flex_write(dev_t dev, struct uio *uio, int flags)
+{
+
+	if (minor(dev) != FLEX_VOLUME)
+		return ENXIO;
+	return physio(flex_strategy, NULL, dev, B_WRITE, minphys, uio);
 }
 
 static void
@@ -495,10 +631,10 @@ flex_ioctl(dev_t dev, u_long cmd, void *data, int flags, struct lwp *l)
 		*(off_t *)data = sc.size;
 		return 0;
 	case DIOCGCACHE:
-		*(int *)data = 0;
+		*(int *)data = DKCACHE_READ | DKCACHE_WRITE;
 		return 0;
 	case DIOCCACHESYNC:
-		return 0;		/* nothing is ever written */
+		return flush(false);
 	default:
 		return ENOTTY;
 	}
@@ -519,7 +655,7 @@ static const struct cdevsw flex_cdevsw = {
 	.d_open = flex_open,
 	.d_close = flex_close,
 	.d_read = flex_read,
-	.d_write = nowrite,
+	.d_write = flex_write,
 	.d_ioctl = flex_ioctl,
 	.d_stop = nostop,
 	.d_tty = notty,
@@ -543,11 +679,9 @@ flex_init(void)
 	mutex_init(&sc.lock, MUTEX_DEFAULT, IPL_NONE);
 	cv_init(&sc.cv, "flexraid");
 	bufq_alloc(&sc.queue, "fcfs", 0);
-	sc.bounce = kmem_alloc(BLOCK, KM_SLEEP);
 	error = devsw_attach(FLEX_DEVICE, &flex_bdevsw, &block, &flex_cdevsw,
 	    &raw);
 	if (error != 0) {
-		kmem_free(sc.bounce, BLOCK);
 		bufq_free(sc.queue);
 		cv_destroy(&sc.cv);
 		mutex_destroy(&sc.lock);
@@ -564,7 +698,6 @@ flex_fini(void)
 	if ((error = begin_change(false)) != 0)
 		return error;
 	devsw_detach(&flex_bdevsw, &flex_cdevsw);
-	kmem_free(sc.bounce, BLOCK);
 	bufq_free(sc.queue);
 	cv_destroy(&sc.cv);
 	mutex_destroy(&sc.lock);

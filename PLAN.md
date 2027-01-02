@@ -111,8 +111,7 @@ NetBSD finds new disks with `scsictl BUS scan any any` and lets one go with
   helps only without a spare.
 
 ## Small writes
-To be done in the kernel module, step 3. Now every small write reads the whole stripe.
-Reading only the old data and the old parity is enough: new parity = old parity
+Done in `Raid.Volume`. Reading only the old data and the old parity is enough: new parity = old parity
 XOR old data XOR new data. With 12 disks that is 2 reads instead of 12. When most
 of the stripe changes, reading the rest is cheaper; use whichever reads less.
 
@@ -139,8 +138,9 @@ tests power losses without risk.
 1. The `raid` command accepts real disks, still without a module. **Done.**
 2. Module that only reads: finds the disks, shows the device, unloads cleanly.
    **Done** (`module/`).
-3. Writes: FFS on the device.
-   The test of the module then no longer needs pud.
+3. Writes: FFS on the device. **Done.**
+   **The journal is next**, before step 4. Until then the module is only for
+   tests.
 4. Disk errors: the disk leaves the array and the spare takes over.
 5. Online changes with the file system mounted.
 

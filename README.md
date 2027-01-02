@@ -6,7 +6,7 @@ written in Ada on top of a thin C layer.
 
 **Status:** a simulator that uses ordinary files as disks is working,
 and it can present the array as a real disk, formatted with FFS and mounted.
-The kernel module only reads so far.
+A kernel module runs the same core on real disks; it is only for tests so far.
 
 This is a learning project and is not affiliated with the NetBSD Foundation.
 

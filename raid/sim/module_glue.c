@@ -126,10 +126,10 @@ module_attach(const char *disks, int length, char *message, int size)
 		return 1;
 	}
 	if (fa.fa_missing > 0)
-		snprintf(message, size, "%s is ready, read only, without %u "
+		snprintf(message, size, "%s is ready, without %u "
 		    "of its disks.", block, fa.fa_missing);
 	else
-		snprintf(message, size, "%s is ready, read only.", block);
+		snprintf(message, size, "%s is ready.", block);
 	return 0;
 }
 

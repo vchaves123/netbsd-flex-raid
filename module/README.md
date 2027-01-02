@@ -1,7 +1,9 @@
 # flexraid kernel module
 
-The RAID core of `raid/core` inside the NetBSD kernel, on whole disks. **For now
-it only reads:** it finds the disks, shows the array as a disk and never writes.
+The RAID core of `raid/core` inside the NetBSD kernel, on whole disks. It shows the
+array as a disk that can be formatted and mounted. **Only for tests so far:** a
+power loss while a disk is missing can corrupt data until the journal exists, and
+a disk that fails in use is not replaced by the spare yet.
 
 ## Build and use
 
@@ -9,13 +11,19 @@ it only reads:** it finds the disks, shows the array as a disk and never writes.
     modload ./flexraid.kmod
     cd ../raid
     ./raid attach data              # an array created on whole disks
-    mount -t ffs -r /dev/flex-data /mnt
+    newfs -O 2 /dev/rflex-data
+    mount -t ffs /dev/flex-data /mnt
     umount /mnt
     ./raid detach data
     modunload flexraid
 
 While the array is attached its disks belong to the module, so the commands that
-change the array are refused. Lost disks are recomputed from the others.
+change the array are refused. Lost disks are recomputed from the others. After
+an error while writing, nothing more is written until the array is attached again.
+
+Zones with writes in progress are marked on the disks. The marks are removed after
+five seconds without writes, and when the device is closed. After a power loss
+`attach` first makes the parity of marked zones right, which can take minutes.
 
 `attach` refuses an array when too many disks are missing, when a disk is missing
 and there are unfinished writes, or when its disks were used in two halves, each
@@ -23,8 +31,7 @@ without the other.
 
 ## Test
 
-With the corrected `pud` module loaded, as root, from `raid/`. **Erases the
-disks:**
+As root, from `raid/`. **Erases the disks:**
 
     sh ../module/tests/run.sh sd1 sd2 sd3 sd4 sd5 sd6 sd7 sd8
 

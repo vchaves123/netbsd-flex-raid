@@ -5,7 +5,7 @@ GNAT_BIN?=	/usr/pkg/gcc14-gnat/bin
 RTS=		../hello_ada/rts
 ADC=		../hello_ada/gnat.adc
 CORE=		raid-layout raid-tables raid-metadata raid-parity raid-data raid-engine \
-		raid-assembly
+		raid-assembly raid-volume
 
 ADAFLAGS=	-O2 -gnat2022 -gnata -gnato -gnatwa -gnatwJ -gnatwe
 KFLAGS=		--RTS=${RTS} -gnatec=${ADC} -Icore -O2 -gnat2022 \

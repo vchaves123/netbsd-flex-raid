@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project status: read first
 
-netbsd-flex-raid is a study project: a flexible software RAID for NetBSD with kernel code in Ada on top of a thin C layer. The `raid` program in `raid/` works with ordinary files or whole disks and can present the array as a real disk through pud(4). The kernel module in `module/` runs the same core on whole disks, read only so far. `PLAN.md` holds the agreed decisions and the next step; where `docs/flexible-raid-architecture.pptx` differs, `PLAN.md` wins. Discuss new design decisions with the user before coding them.
+netbsd-flex-raid is a study project: a flexible software RAID for NetBSD with kernel code in Ada on top of a thin C layer. The `raid` program in `raid/` works with ordinary files or whole disks and can present the array as a real disk through pud(4). The kernel module in `module/` runs the same core on whole disks; no journal, disk failures or online changes there yet. `PLAN.md` holds the agreed decisions and the next step; where `docs/flexible-raid-architecture.pptx` differs, `PLAN.md` wins. Discuss new design decisions with the user before coding them.
 
 `raid5ee/` is an early model that **does not match the design**; do not treat it as the base or the specification.
 
@@ -37,7 +37,7 @@ Simulator (in `raid/`; override `GNAT_BIN` for another toolchain location):
 
 RAID module (in `module/`; `make`, then from `raid/`):
 
-    sh ../module/tests/run.sh sd1 ... sd8   # ERASES the disks; pud loaded
+    sh ../module/tests/run.sh sd1 ... sd8   # ERASES the disks
 
 Corrected pud(4) module (in `pud/`; `make`, `modload ./pud.kmod`, `sh tests/run.sh`). It cannot be unloaded: testing a new build needs a reboot. Never load the original driver; its bugs can crash the kernel.
 
@@ -69,6 +69,7 @@ The `raid5ee/` tests are one program with no option to run a single test. There 
 ## Kernel module
 
 - `module/flexraid_glue.c` owns the device, the disks and one thread. The core is not reentrant: it runs while attaching, then only in that thread.
+- `Raid.Volume` (core) reads and writes any range of the volume, for the module and for `raid serve`. It keeps the last stripe in memory: call `Forget` after changing zones. Never clear dirty marks after a failed write.
 - `raid attach` passes disk paths by ioctl; `Raid.Assembly` reads the metadata again and trusts nothing else. `enum flex_result` must match its `Outcome`.
 - Name and major number in `devsw_attach` stay bound until a reboot: "flexraid" belongs to `raid serve` (144), "flexvol" to the module (145).
 

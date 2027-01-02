@@ -131,7 +131,7 @@ package body Raid.Data is
       Width   : Zone_Width;
       Members : Member_List;
       Number  : Natural;
-      Buffer  : in out Stripe;
+      Buffer  : Stripe;
       Changed : Parity.Flag_List;
       Ok      : in out Boolean)
    is
@@ -146,7 +146,6 @@ package body Raid.Data is
          end if;
       end Put;
    begin
-      Parity.Compute (Buffer.Data, Count, Buffer.P, Buffer.Q);
       for I in 0 .. Count - 1 loop
          if Changed (I) then
             Put (Layout.Data_Column (Kind, Width, Number, I),
@@ -167,10 +166,25 @@ package body Raid.Data is
       Changed : Parity.Flag_List;
       Ok      : in out Boolean) is
    begin
+      Parity.Compute
+        (Buffer.Data,
+         Layout.Data_Columns (S.Zones (Id).Kind, S.Zones (Id).Width),
+         Buffer.P, Buffer.Q);
+      Write_Blocks (S, Id, Number, Buffer, Changed, Ok);
+   end Write_Stripe;
+
+   procedure Write_Blocks
+     (S       : State;
+      Id      : Zone_Id;
+      Number  : Natural;
+      Buffer  : Stripe;
+      Changed : Parity.Flag_List;
+      Ok      : in out Boolean) is
+   begin
       Write_Columns
         (S, S.Zones (Id).Kind, S.Zones (Id).Width, S.Zones (Id).Members,
          Number, Buffer, Changed, Ok);
-   end Write_Stripe;
+   end Write_Blocks;
 
    procedure Resync_Zone (S : State; Id : Zone_Id; Ok : in out Boolean) is
       Z       : Zone renames S.Zones (Id);
@@ -278,6 +292,8 @@ package body Raid.Data is
                              Area.Output.Data (I), Ok);
             end if;
          end loop;
+         Parity.Compute
+           (Area.Output.Data, Count, Area.Output.P, Area.Output.Q);
          Write_Columns
            (S, Kind, Width, Members, Number, Area.Output, Everything, Ok);
       end loop;
