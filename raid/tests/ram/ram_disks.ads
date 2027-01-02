@@ -5,7 +5,7 @@ package Ram_Disks is
 
    Power_Loss : exception;
 
-   Disk_Blocks : constant := 112;
+   Disk_Blocks : constant := 116;
    Disk_Bytes  : constant := Disk_Blocks * Block_Bytes;
    subtype Ram_Slot is Slot range 0 .. 7;
 

@@ -1,5 +1,6 @@
 with Raid.Data;
 with Raid.Layout;
+with Raid.Map;
 with Raid.Memory; use Raid.Memory;
 
 package body Raid.Engine is
@@ -387,6 +388,8 @@ package body Raid.Engine is
 
    procedure Execute (S : State; A : Action; Ok : in out Boolean) is
    begin
+      --  Apply may take away the disks that bits of the map still have to go to.
+      Map.Save (S, Ok);
       case A.Kind is
          when Resync =>
             Data.Resync_Zone (S, A.Zone, Ok);
@@ -403,6 +406,7 @@ package body Raid.Engine is
    end Execute;
 
    procedure Apply (S : in out State; A : Action) is
+      Blank : Boolean;
    begin
       case A.Kind is
          when Resync =>
@@ -410,6 +414,7 @@ package body Raid.Engine is
          when Rebuild | Move =>
             Place (S, A.Zone, A.Col, A.To, A.Piece);
          when Build =>
+            Blank := Data.Blank_Slices (S, A.Slices);
             for C in Column loop
                if A.Slices (C) /= None then
                   Drop_Slice (S, A.Slices (C));
@@ -417,6 +422,7 @@ package body Raid.Engine is
             end loop;
             Add_Zone (S, A.Zone, S.Target.Kind, S.Target.Width, A.Members,
                       A.Slices);
+            S.Zones (A.Zone).Blank := Blank;
          when End_Swap =>
             Finish_Swap (S);
          when Finish =>

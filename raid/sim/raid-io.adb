@@ -20,6 +20,13 @@ package body Raid.IO is
         (Disk, Data'Address, Block_Bytes, Offset, False, Ok);
    end Write_Block;
 
+   procedure Read_Bytes
+     (Disk : Slot; Offset : Disk_Offset; Data : out Byte_List;
+      Ok   : in out Boolean) is
+   begin
+      Disk_Files.Tracked_Read (Disk, Data'Address, Data'Length, Offset, Ok);
+   end Read_Bytes;
+
    --  Nothing is left for later here.
 
    procedure Start_Read

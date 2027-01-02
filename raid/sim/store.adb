@@ -4,6 +4,7 @@ with Ada.Streams.Stream_IO;
 with Disk_Files;
 with Interfaces.C;
 with Raid.Data;
+with Raid.Map;
 with Raid.Metadata;
 with Raid.Volume;
 
@@ -361,7 +362,8 @@ package body Store is
    is
       Blocks : constant Disk_Offset := Size_Of (Path) / Block_Bytes;
       Meta   : constant Disk_Offset :=
-        2 * Meta_Bytes / Block_Bytes + Disk_Offset (Journal_Blocks);
+        2 * Meta_Bytes / Block_Bytes + Disk_Offset (Journal_Blocks)
+        + Disk_Offset (Raid.Map.Area_Blocks (Piece_Blocks));
    begin
       return
         (if Blocks < Meta then 0

@@ -19,7 +19,9 @@ start() {
 }
 
 # disks COUNT [KIB]: create disk0.img ... filled with garbage, so that
-# nothing passes just because the files were empty
+# nothing passes just because the files were empty. The size does not include
+# the map of written stripes.
+MAP=256
 disks() {
 	n=0
 	while [ $n -lt "$1" ]; do
@@ -28,9 +30,9 @@ disks() {
 	done
 }
 disk() {
-	yes "garbage $1" | dd of="disk$1.img" bs=1024 count="$2" \
+	yes "garbage $1" | dd of="disk$1.img" bs=1024 count="$(($2 + MAP))" \
 	    iflag=fullblock 2>/dev/null ||
-	    yes "garbage $1" | head -c $(($2 * 1024)) > "disk$1.img"
+	    yes "garbage $1" | head -c $((($2 + MAP) * 1024)) > "disk$1.img"
 }
 
 # names FIRST LAST: list of disk files

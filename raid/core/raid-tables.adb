@@ -8,6 +8,7 @@ package body Raid.Tables is
    begin
       Z.In_Use := False;
       Z.Dirty := False;
+      Z.Blank := False;
       Z.Kind := Mirror;
       Z.Width := 2;
       for C in Column loop
@@ -246,6 +247,7 @@ package body Raid.Tables is
    begin
       Z.In_Use := True;
       Z.Dirty := False;
+      Z.Blank := True;
       Z.Kind := Kind;
       Z.Width := Width;
       Z.Members := Members;

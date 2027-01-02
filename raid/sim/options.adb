@@ -108,13 +108,16 @@ package body Options is
    function Image (Value : Integer) return String is
      (Trim (Value'Image, Ada.Strings.Left));
 
+   function Image (Value : Disk_Offset) return String is
+     (Trim (Value'Image, Ada.Strings.Left));
+
    function Size_Image (Bytes : Disk_Offset) return String is
-      Units : constant array (1 .. 4) of String (1 .. 3) :=
-        ("KiB", "MiB", "GiB", "TiB");
+      Units : constant array (1 .. 5) of String (1 .. 3) :=
+        ("KiB", "MiB", "GiB", "TiB", "PiB");
       Unit  : Positive := 1;
       Tenth : Disk_Offset := Bytes * 10 / 1024;
    begin
-      while Unit < 4 and then Tenth >= 10_240 loop
+      while Unit < 5 and then Tenth >= 10_240 loop
          Unit := Unit + 1;
          Tenth := Tenth / 1024;
       end loop;

@@ -28,5 +28,6 @@ package Options is
 
    function Size_Image (Bytes : Disk_Offset) return String;
    function Image (Value : Integer) return String;
+   function Image (Value : Disk_Offset) return String;
 
 end Options;

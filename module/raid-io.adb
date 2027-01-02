@@ -41,6 +41,14 @@ package body Raid.IO is
       end if;
    end Write_Block;
 
+   procedure Read_Bytes
+     (Disk : Slot; Offset : Disk_Offset; Data : out Byte_List;
+      Ok   : in out Boolean) is
+   begin
+      C_Start (int (Disk), Offset, Data'Address, Data'Length, 0);
+      Wait (Ok);
+   end Read_Bytes;
+
    procedure Start_Read
      (Disk : Slot; Offset : Disk_Offset; Data : out Block;
       Ok   : in out Boolean)

@@ -268,7 +268,7 @@ procedure Test_Journal is
                end loop;
                if Model (I).Count = Most_Values then
                   --  Too many to remember: make the last one safe.
-                  Ram_Disks.Flush;
+                  Raid.Data.Flush (S.all, Ok);
                   for M of Model (0 .. Volume_Sectors - 1) loop
                      M.Value (1) := M.Value (M.Count);
                      M.Count := 1;
@@ -292,8 +292,9 @@ procedure Test_Journal is
 
    --  Everything written so far is safe.
    procedure Sync is
+      Ok : Boolean := True;
    begin
-      Ram_Disks.Flush;
+      Raid.Data.Flush (S.all, Ok);
       for M of Model (0 .. Volume_Sectors - 1) loop
          M.Value (1) := M.Value (M.Count);
          M.Count := 1;

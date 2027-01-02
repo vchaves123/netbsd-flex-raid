@@ -9,7 +9,6 @@ with Options;
 with Raid;                  use Raid;
 with Raid.Data;             use Raid.Data;
 with Raid.Engine;           use Raid.Engine;
-with Raid.IO;
 with Raid.Tables;           use Raid.Tables;
 with Raid.Volume;
 with Store;                 use Store;
@@ -191,7 +190,7 @@ package body Server is
                   Background_Step;
                end if;
             when Flush_Event =>
-               Raid.IO.Flush (Ok);
+               Raid.Data.Flush (S, Ok);
                Glue_Reply (if Ok then 0 else 1);
             when Command_Event =>
                Serve_Command;

@@ -42,8 +42,11 @@ Instead of files, `create`, `add` and `replace` take whole disks, as root:
 
 It refuses disks that have partitions, are in use or hold other data. Blank
 them by hand if you are sure. Arrays are found by what is on the disks, so their
-names may change. A piece is 512 MiB, and 16 MiB of each disk are kept for
-the journal (`--journal SIZE` changes it).
+names may change. Creation takes about a second, whatever the size: what was
+never written reads as zeros. Old data stays on the disks until it is written
+over. There are 128 to 256 pieces on the smallest disk, of 512 MiB to 2 TiB each,
+and 16 MiB of each disk are kept for the journal (`--journal SIZE` changes it, and
+0 means none).
 
 After a broken disk is swapped, the new one may get the same name. Use the number
 that `status` shows: `./raid replace data 3 sd4`.
@@ -99,10 +102,10 @@ The same core runs in the kernel: see [`module/`](../module/README.md).
 
 ## Limits
 
-- Up to 36 disks and 512 pieces per disk. Use a larger `--piece` for big files.
+- Up to 36 disks and 512 pieces per disk, of up to 2 TiB each.
 - Writes and background work do not run at the same time. A write can happen
-  between two steps, never during one. With pieces of 512 MiB a step can take
-  minutes.
+  between two steps, never during one. On whole disks a step can take minutes,
+  or hours on very large ones.
 - Without a journal, which files only have with `create --journal 2M`, a power
   loss while writing to an array that already lost a disk may corrupt
   other blocks of the stripe being written, even of files saved long before.

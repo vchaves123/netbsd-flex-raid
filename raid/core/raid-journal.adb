@@ -1,6 +1,7 @@
 with Raid.Data;   use Raid.Data;
 with Raid.IO;
 with Raid.Layout;
+with Raid.Map;
 with Raid.Memory; use Raid.Memory;
 
 package body Raid.Journal is
@@ -56,7 +57,7 @@ package body Raid.Journal is
              (Max_Changes, (S.Journal_Blocks / 2 - 1) / 2));
 
    function Record_Offset (S : State; Half : U64) return Disk_Offset is
-     (Meta_Bytes
+     (Journal_Offset (S)
       + Disk_Offset (Half) * Disk_Offset (S.Journal_Blocks / 2)
         * Block_Bytes);
 
@@ -269,6 +270,7 @@ package body Raid.Journal is
       Cursor : Natural := Header_Words;
       Info   : Entry_Info;
       At_Word : Natural;
+      Written : Boolean;
 
       --  The next words of the record, in a block that is otherwise zero.
       procedure Take (Item : out Block) is
@@ -318,6 +320,7 @@ package body Raid.Journal is
                Ok := False;
                return;
             end if;
+            Map.Get (S, Info.Zone, Info.Stripe, Written, Ok);
             Area.Disk_P := (others => 0);
             Area.Disk_Q := (others => 0);
             if Info.Has_Parity then
@@ -330,7 +333,9 @@ package body Raid.Journal is
             for I in 0 .. Count - 1 loop
                if Info.Touched (I) then
                   Take (Area.Delta_Block);
-                  if not Data_Member (Z, Info.Stripe, I).Lost then
+                  if Written
+                    and then not Data_Member (Z, Info.Stripe, I).Lost
+                  then
                      Patch (S, Data_Member (Z, Info.Stripe, I), Info.Stripe,
                             Info.From, Info.To, Area.Delta_Block, Ok);
                   end if;
@@ -341,7 +346,9 @@ package body Raid.Journal is
                   end if;
                end if;
             end loop;
-            if On_P (Z, Info.Stripe, D) then
+            if not Written then
+               null;
+            elsif On_P (Z, Info.Stripe, D) then
                Patch (S, P_Member (Z, Info.Stripe), Info.Stripe,
                       Info.From, Info.To, Area.Disk_P, Ok);
             else

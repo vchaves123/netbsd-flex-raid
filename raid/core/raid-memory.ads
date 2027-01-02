@@ -1,6 +1,7 @@
 --  Working memory of the core, too large for the stack. Whoever uses the core
 --  allocates it, filled with zeros, and sets Area before the first call.
 with Raid.Data;
+with Raid.Map;
 with Raid.Tables;
 
 package Raid.Memory is
@@ -32,6 +33,15 @@ package Raid.Memory is
       Delta_Block : Block;
       Pool        : Block_Pool (0 .. Pool_Blocks - 1);
       Log         : Block_Pool (0 .. Log_Blocks - 1);
+      --  Never written.
+      Zero        : Block;
+      --  Used by Raid.Map.
+      Map_Tags    : Raid.Map.Tag_List;
+      Map_Data    : Raid.Map.Sector_List;
+      Map_Single  : Raid.Map.Sector;
+      Map_Union   : Raid.Map.Sector;
+      --  The map of a zone that is being built.
+      New_Map     : Raid.Map.Sector;
       --  Tables to try a plan on, or read from a disk while assembling.
       Trial    : Tables.State;
       Edge     : Edges;

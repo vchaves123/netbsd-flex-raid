@@ -22,6 +22,13 @@ package body Raid.IO is
       Ram_Disks.Put (Disk, Offset, Bytes, Ok);
    end Write_Block;
 
+   procedure Read_Bytes
+     (Disk : Slot; Offset : Disk_Offset; Data : out Byte_List;
+      Ok   : in out Boolean) is
+   begin
+      Ram_Disks.Get (Disk, Offset, Data, Ok);
+   end Read_Bytes;
+
    procedure Start_Read
      (Disk : Slot; Offset : Disk_Offset; Data : out Block;
       Ok   : in out Boolean) renames Read_Block;

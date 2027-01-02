@@ -21,6 +21,8 @@ package Raid.Tables is
       In_Use  : Boolean;
       --  A write was in progress: P and Q may not match the data.
       Dirty   : Boolean;
+      --  Nothing was written yet: everything reads as zeros.
+      Blank   : Boolean;
       Kind    : Raid_Kind;
       Width   : Zone_Width;
       Members : Member_List;
@@ -60,7 +62,7 @@ package Raid.Tables is
       Name_Last    : Name_Length;
       Generation   : U64;
       Piece_Blocks : Positive;
-      --  Space kept for a journal on each disk, before the pieces.
+      --  Size of the journal on each disk, before the pieces.
       Journal_Blocks : Natural;
       --  The journal covers the writes of all dirty zones.
       Journaled    : Boolean;
@@ -130,7 +132,8 @@ package Raid.Tables is
       Members : out Member_List;
       Ok      : out Boolean);
 
-   --  Table changes. They keep the derived tables up to date.
+   --  Table changes. They keep the derived tables up to date. New zones are
+   --  blank.
    procedure Add_Zone
      (S       : in out State;
       Id      : Zone_Id;

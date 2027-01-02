@@ -9,6 +9,7 @@ with Raid;              use Raid;
 with Raid.Data;
 with Raid.Engine;       use Raid.Engine;
 with Raid.Layout;
+with Raid.Map;
 with Raid.Parity;
 with Raid.Tables;       use Raid.Tables;
 with Show;              use Show;
@@ -147,6 +148,25 @@ package body Commands is
       Piece   : Disk_Offset;
       Largest : Natural := 0;
       Ok      : Boolean := True;
+
+      Largest_Piece : constant := Max_Piece_Blocks * Block_Bytes;
+
+      --  At most 256 pieces on the smallest disk, so that larger disks can
+      --  take its place later.
+      function Default_Piece return Disk_Offset is
+         Smallest : Disk_Offset := Disk_Offset'Last;
+         Result   : Disk_Offset := (if On_Devices then 2 ** 29 else 2 ** 20);
+      begin
+         for D in 2 .. Disks + 1 loop
+            Smallest := Disk_Offset'Min (Smallest, Size_Of (Arg (D)));
+         end loop;
+         while Disks > 0 and then Result < Largest_Piece
+           and then Smallest / Result > 256
+         loop
+            Result := Result * 2;
+         end loop;
+         return Result;
+      end Default_Piece;
    begin
       Parse (" --type --spares --max-width --slack --piece --size --journal"
              & " --yes --sync ");
@@ -162,13 +182,13 @@ package body Commands is
       if Disks > 0 then
          On_Devices := Is_Device (Arg (2));
       end if;
-      Piece := Size ("--piece", (if On_Devices then 2 ** 29 else 2 ** 20));
+      Piece := Size ("--piece", Default_Piece);
       if Arg (1)'Length not in 1 .. 32 then
          raise Refused with "the array name must have 1 to 32 characters";
-      elsif Piece not in Block_Bytes .. 2 ** 30
+      elsif Piece not in Block_Bytes .. Largest_Piece
         or else Piece mod Block_Bytes /= 0
       then
-         raise Refused with "--piece must be a multiple of 64K, up to 1G";
+         raise Refused with "--piece must be a multiple of 64K, up to 2T";
       end if;
       Check_Shape (Kind, Disks, Spares, Cap);
       Check_Repeated (2);
@@ -251,9 +271,6 @@ package body Commands is
       for D in 0 .. Disks - 1 loop
          Join (D, Arg (D + 2));
       end loop;
-      for Id in 0 .. S.Zone_Limit - 1 loop
-         Raid.Data.Zero_Zone (S, Id, Ok);
-      end loop;
       Raid.Data.Commit (S, Ok);
       Check_IO (Ok);
       Put_Line ("Array " & Arg (1) & " created.");
@@ -322,7 +339,7 @@ package body Commands is
          S.Zones (Previous).Dirty := False;
       end if;
       if Id /= None then
-         S.Zones (Id).Dirty := True;
+         Raid.Data.Open_Zone (S, Id, Ok);
       end if;
       --  Written without the journal.
       S.Journaled := False;
@@ -405,8 +422,10 @@ package body Commands is
    end Write;
 
    procedure Check is
-      Written, Empty, Wrong, Lost : Natural := 0;
-      Good, Bad : Natural := 0;
+      --  Large arrays have more than fit in a Natural.
+      Written, Empty, Wrong, Lost : Disk_Offset := 0;
+      Good, Bad : Disk_Offset := 0;
+      Stored    : Boolean;
       Ok        : Boolean := True;
       Matches   : Boolean;
       --  Only the write command leaves tags to compare with.
@@ -418,10 +437,23 @@ package body Commands is
       Has_Tags := not Has ("--parity") and then not Serving;
       for Id in 0 .. S.Zone_Limit - 1 loop
          if S.Zones (Id).In_Use and then Dead (S.Zones (Id)) then
-            Lost := Lost + Slice_Total (S.Zones (Id)) * S.Piece_Blocks;
+            Lost := Lost + Disk_Offset (Slice_Total (S.Zones (Id)))
+                           * Disk_Offset (S.Piece_Blocks);
+         elsif S.Zones (Id).In_Use and then S.Zones (Id).Blank then
+            Good := Good + Disk_Offset (S.Piece_Blocks);
+            for Slice of S.Zones (Id).Slices loop
+               if Slice /= None and then Slice < S.Current.Slices then
+                  Empty := Empty + Disk_Offset (S.Piece_Blocks);
+               end if;
+            end loop;
          elsif S.Zones (Id).In_Use then
             for Number in 0 .. S.Piece_Blocks - 1 loop
-               Raid.Data.Read_Stripe (S, Id, Number, Buffer, Matches, Ok);
+               Raid.Map.Get (S, Id, Number, Stored, Ok);
+               if Stored then
+                  Raid.Data.Read_Stripe (S, Id, Number, Buffer, Matches, Ok);
+               else
+                  Matches := True;
+               end if;
                if Matches then
                   Good := Good + 1;
                else
@@ -445,7 +477,9 @@ package body Commands is
                         Logical :=
                           Disk_Offset (Slice) * Disk_Offset (S.Piece_Blocks)
                           + Disk_Offset (Block mod S.Piece_Blocks);
-                        case Tags.Classify (Buffer.Data (I), Logical) is
+                        case (if Stored
+                              then Tags.Classify (Buffer.Data (I), Logical)
+                              else Tags.Empty) is
                            when Tags.Right => Written := Written + 1;
                            when Tags.Empty => Empty := Empty + 1;
                            when Tags.Wrong =>
@@ -472,7 +506,9 @@ package body Commands is
       Line ("Parity", Image (Good) & " stripes ok, " & Image (Bad) & " bad");
       if Wrong + Lost + Bad > 0 then
          raise Refused with "the check found errors";
-      elsif Has_Tags and then Written + Empty /= S.Current.Slices * S.Piece_Blocks then
+      elsif Has_Tags and then Written + Empty
+        /= Disk_Offset (S.Current.Slices) * Disk_Offset (S.Piece_Blocks)
+      then
          raise Refused with "part of the volume has no place on the disks";
       end if;
    end Check;

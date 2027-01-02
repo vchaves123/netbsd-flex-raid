@@ -47,6 +47,9 @@ free() {
 volume() {				# checksum of the whole volume
 	dd if=/dev/rflex-t bs=${1:-1m} 2>/dev/null | cksum -a sha256
 }
+volume_bytes() {
+	dd if=/dev/rflex-t bs=1m 2>/dev/null | wc -c
+}
 ends() {				# ends save|load|clear DISK [FILE]
 	last=$(($(sectors $2) / 128 - 8))
 	case $1 in
@@ -189,6 +192,30 @@ for lost in "$B" "$E" "$B $E"; do
 	intact
 done
 
+start "a new array reads as zeros"
+# the disks are full of what the arrays above left there
+for type in raid6 mirror; do
+	create $type 1 200M $A $B $C $D $E
+	attach
+	zeros=$(dd if=/dev/zero bs=1m \
+	    count=$(($(volume_bytes) / 1048576)) 2>/dev/null | cksum -a sha256)
+	same "a new volume" "$zeros" "$(volume)"
+	# the first write to a stripe makes the rest of it zeros
+	dd if=/dev/urandom of=/dev/rflex-t bs=4k seek=777 count=1 2>/dev/null
+	same "before the block" \
+	    "$(dd if=/dev/zero bs=4k count=777 2>/dev/null | cksum)" \
+	    "$(dd if=/dev/rflex-t bs=4k count=777 2>/dev/null | cksum)"
+	same "after the block" \
+	    "$(dd if=/dev/zero bs=4k count=2000 2>/dev/null | cksum)" \
+	    "$(dd if=/dev/rflex-t bs=4k skip=778 count=2000 2>/dev/null | cksum)"
+	want=$(volume)
+	detach
+	attach
+	same "attached again" "$want" "$(volume)"
+	detach
+	intact
+done
+
 start "random writes"
 seed=1
 random() {				# random REQUESTS
@@ -230,7 +257,7 @@ detach
 # The same power loss twice, with all disks and with one less. The parity of
 # the stripe that was being written is wrong, and the journal solves it.
 for lost in "" $A; do
-	dd if=/dev/urandom of=/dev/r${D}d bs=64k seek=264 count=1 2>/dev/null
+	dd if=/dev/urandom of=/dev/r${D}d bs=64k seek=268 count=1 2>/dev/null
 	refuse ' 1 bad' "$RAID" check t --parity
 	for d in $A $B $C $D; do ends load $d $d; done
 	[ -n "$lost" ] && ends clear $lost

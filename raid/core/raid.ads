@@ -27,6 +27,9 @@ is
    type Byte_List is array (Natural range <>) of Byte;
    subtype Block_As_Bytes is Byte_List (0 .. Block_Bytes - 1);
 
+   --  2 TiB. With the blocks of a whole zone, numbers still fit in an Integer.
+   Max_Piece_Blocks : constant := 2 ** 25;
+
    None : constant := -1;
 
    subtype Slot is Integer range 0 .. Max_Slots - 1;
@@ -46,7 +49,7 @@ is
 
    --  Each disk keeps two copies of the metadata, one at each end.
    Meta_Bytes : constant := 524_288;
-   --  Kept free on real disks, for a journal.
+   --  Size of the journal on real disks.
    Journal_Bytes : constant := 16 * 2 ** 20;
    type Meta_Buffer is array (0 .. Meta_Bytes - 1) of Byte;
    type Meta_Copy is mod 2;

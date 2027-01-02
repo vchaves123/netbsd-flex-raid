@@ -33,6 +33,8 @@ package Raid.Journal is
       To      : Natural;
       Data    : Pool_Places;
       P, Q    : Natural;
+      --  The stripe was never written. The other blocks become zeros.
+      Fresh   : Boolean;
    end record;
    type Change_List is array (0 .. Max_Changes - 1) of Change;
 
@@ -47,6 +49,9 @@ package Raid.Journal is
      (S : Tables.State; Changes : Change_List; Count : Natural;
       Ok : in out Boolean);
 
+   --  The maps of the zones must be right already. Stripes that they do not
+   --  have are left out: their writes were never reported as safe.
+   --
    --  Finish the last batches, whatever part of them was written, so that
    --  every stripe is right again. Commit must come next: entries are only good for
    --  the generation in which they were written.

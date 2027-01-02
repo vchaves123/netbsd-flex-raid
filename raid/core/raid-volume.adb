@@ -2,6 +2,7 @@ with Raid.Data;   use Raid.Data;
 with Raid.IO;
 with Raid.Journal;
 with Raid.Layout;
+with Raid.Map;
 with Raid.Memory; use Raid.Memory;
 with Raid.Parity;
 
@@ -46,6 +47,7 @@ package body Raid.Volume is
    procedure Start is
    begin
       Forget;
+      Map.Forget;
       Recorded := False;
       Journal.Start;
    end Start;
@@ -198,13 +200,25 @@ package body Raid.Volume is
       Can_Compute   : Boolean := True;
       Update        : Boolean;
       Matches       : Boolean;
+      Written       : Boolean;
    begin
+      Map.Get (S, C.Zone, C.Stripe, Written, Ok);
+      if not Ok then
+         return;
+      end if;
+      C.Fresh := not Written;
       if not Is_Held ((C.Zone, C.Stripe, 0)) then
          Held_Zone := C.Zone;
          Held_Stripe := C.Stripe;
          Known := (others => False);
          Known_P := False;
          Known_Q := False;
+         if C.Fresh then
+            for I in 0 .. Count - 1 loop
+               Area.Held.Data (I) := (others => 0);
+            end loop;
+            Known := (others => True);
+         end if;
       end if;
       Find_Covered;
       for I in 0 .. Count - 1 loop
@@ -310,10 +324,9 @@ package body Raid.Volume is
       C : Journal.Change renames Changes (N);
       Z : Zone renames S.Zones (C.Zone);
 
-      procedure Put (Col : Column; Number : Natural) is
+      procedure Put (Col : Column; Item : Block) is
          M     : Member renames Z.Members (Col);
-         Bytes : Block_As_Bytes
-           with Import, Address => Area.Pool (Number)'Address;
+         Bytes : Block_As_Bytes with Import, Address => Item'Address;
       begin
          if not M.Lost then
             IO.Start_Write
@@ -324,12 +337,15 @@ package body Raid.Volume is
       for I in 0 .. Layout.Data_Columns (Z.Kind, Z.Width) - 1 loop
          if C.Touched (I) then
             Put (Layout.Data_Column (Z.Kind, Z.Width, C.Stripe, I),
-                 C.Data (I));
+                 Area.Pool (C.Data (I)));
+         elsif C.Fresh then
+            Put (Layout.Data_Column (Z.Kind, Z.Width, C.Stripe, I),
+                 Area.Zero);
          end if;
       end loop;
-      Put (Layout.P_Column (Z.Kind, Z.Width, C.Stripe), C.P);
+      Put (Layout.P_Column (Z.Kind, Z.Width, C.Stripe), Area.Pool (C.P));
       if Z.Kind = Raid6 then
-         Put (Layout.Q_Column (Z.Width, C.Stripe), C.Q);
+         Put (Layout.Q_Column (Z.Width, C.Stripe), Area.Pool (C.Q));
       end if;
    end Store;
 
@@ -370,7 +386,7 @@ package body Raid.Volume is
          if Target = Change_Count then
             Changes (Target) :=
               (Where.Zone, Where.Stripe, (others => False), Inside,
-               Inside + Count, (others => 0), 0, 0);
+               Inside + Count, (others => 0), 0, 0, False);
             Change_Count := Change_Count + 1;
          end if;
          Changes (Target).Touched (Where.Index) := True;
@@ -403,7 +419,7 @@ package body Raid.Volume is
 
       for N in 0 .. Change_Count - 1 loop
          if not S.Zones (Changes (N).Zone).Dirty then
-            S.Zones (Changes (N).Zone).Dirty := True;
+            Open_Zone (S, Changes (N).Zone, Ok);
             Mark := True;
          end if;
       end loop;
@@ -425,6 +441,11 @@ package body Raid.Volume is
             Store (S, N, Ok);
          end loop;
          IO.Wait (Ok);
+         for N in 0 .. Change_Count - 1 loop
+            if Changes (N).Fresh and then Ok then
+               Map.Mark (S, Changes (N).Zone, Changes (N).Stripe, Ok);
+            end if;
+         end loop;
       end if;
       if not Ok then
          Forget;
@@ -453,6 +474,11 @@ package body Raid.Volume is
    procedure Recover
      (S : in out State; Changed : out Boolean; Ok : in out Boolean) is
    begin
+      for Id in 0 .. S.Zone_Limit - 1 loop
+         if S.Zones (Id).In_Use and then S.Zones (Id).Dirty then
+            Map.Reconcile (S, Id, Ok);
+         end if;
+      end loop;
       Changed := S.Journaled
         and then (for some Z of S.Zones => Z.In_Use and then Z.Dirty);
       if Changed then

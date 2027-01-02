@@ -66,7 +66,9 @@ and then a healthy array has the same problem. A mirror does not need it.
 - Writes by `raid write` do not use it, and are marked so in the tables.
 - Cost measured on a RAID 5 of 4 virtual disks: 24 MB/s instead of 35 when
   writing in sequence, and 28 s instead of 20 to copy `/usr/include`.
-- Later: an option that limits it to stripes that lack a disk, for speed.
+- `create --journal 0` makes an array without it, for those who prefer speed.
+- Later: change it on an existing array, with `full` (the default), `degraded`
+  (only stripes that lack a disk) or `off`. The space stays reserved.
 
 Never go on in silence: when an array without a journal starts with unfinished
 writes and a missing disk, name the suspect zones and ask for
@@ -114,26 +116,46 @@ Done in `Raid.Volume`. Reading only the old data and the old parity is enough: n
 XOR old data XOR new data. With 12 disks that is 2 reads instead of 12. When most
 of the stripe changes, reading the rest is cheaper; use whichever reads less.
 
+## Experimental phase
+The on-disk format may change at any time. Old arrays need not open: wipe the
+disks and create them again.
+
+Disks of hundreds of terabytes each must work, in arrays of up to 36. The size of
+a piece follows the smallest disk: 128 to 256 pieces, up to 2 TiB each. So the
+tables stay small, and disks 2 to 4 times larger can take the place of the first
+ones later.
+
 ## Immediate creation
-Now `create` writes zeros to every zone before the array can be used, which takes
-hours on large disks. Agreed: a map with one bit for each stripe says whether it
-was ever written, and `create` writes only the tables and an empty map.
+**Done** in `Raid.Map`. A map with one bit for each stripe says whether it was ever
+written. `create` writes only the tables, and takes about a second.
 
 - A stripe that was never written reads as zeros, without touching the disks.
 - The first write to a stripe writes all of it at once, in parallel: the new data,
   zeros in the rest, and the parity. It needs no reads.
-- The bit is saved only after the stripe is safe, and before a flush is reported
-  as done. Otherwise data reported as safe could come back as zeros.
-- The map is a bitmap, 1 KiB for a zone of 512 MiB per disk. It has an
-  area of its own on each disk, 1 MiB between the tables and the journal, which
-  keeps 15 of its 16 MiB. Each disk holds the map of its own pieces, so a zone's
-  map survives the same losses as its data and moves with its pieces. Not in the
-  slack: that would block changes meanwhile.
+- The bit goes to the disks only after the stripe is safe there, and before a
+  flush is reported as done. A power loss may leave a bit behind, and then data
+  not yet reported as safe reads as zeros again. So no write waits for its bit.
+- Each disk holds the map of its own pieces, between the tables and the journal,
+  so a zone's map survives the same losses as its data and moves with its pieces.
+  It takes 1 KiB for 512 MiB, or 2 MiB for each TiB. Only the parts in use are in
+  memory, 2 MiB at most.
+- A zone that was never written is marked so in the tables, and has no map yet.
 - The map is permanent. Zeroing the rest in the background is an option, off by
   default.
 - Rebuilds and moves skip stripes that were never written.
 - Later, TRIM of whole stripes only has to clear their bits. Without it, stripes
   of deleted files still count as written, and rebuilds get slower with time.
+
+## Disk interface
+Programs must treat the volume as an ordinary disk. The module registers it with
+disk(9) and answers all ioctls expected of a disk:
+
+- Partitions: wedges, and GPT, which volumes over 2 TiB need. A disklabel cannot
+  describe them.
+- Size, sector, alignment to the stripe, disk properties, cache and its flush.
+- Statistics, for `iostat`.
+- Ejecting and locking make no sense here, and get the error that fixed disks
+  give. TRIM comes with the map of written stripes. Kernel dumps are still open.
 
 ## Background work and response time
 Data moves in blocks of 64 KiB, but requests wait until the whole step ends: a
@@ -141,14 +163,21 @@ piece (512 MiB on whole disks) or a new zone. That can take minutes. The tests d
 not show it because their pieces are small. To be solved before step 4 of the
 module:
 
-- Pause after each stripe and serve the requests that are waiting.
+- Work in chunks of 1 MiB on each disk, and look at the requests between them. A
+  chunk of one block would cost a hard disk most of its time in moves of the head.
+- Requests come first. A token bucket gives background work a minimum: it fills at
+  10 MB/s for each disk, and a chunk takes its size out of it. With requests
+  waiting, a chunk is done only when the bucket has enough. The bucket is small, so
+  that a busy period is not followed by a long burst.
+- With no request for about 50 ms it runs without a limit.
+- The minimum and a maximum (none by default) can be changed while in use.
+- Requests to the disks for background work have a lower priority.
 - Keep a progress mark. A write to a part already copied goes to the old and to
   the new place; a write to the rest goes only to the old one.
-- Limit the speed: while the array is in use, background work gives way but keeps
-  a minimum rate, so that a rebuild always ends. When idle it runs at full speed.
+- Save the mark from time to time, so that a power loss does not start the step
+  again. A piece of 2 TiB takes hours.
 
-The table entry still changes only at the end. After a power loss the step starts
-again from the beginning.
+The table entry still changes only at the end.
 
 ## Next step
 The kernel module, on real disks. pud(4) was only a quick way to get a device:
@@ -158,8 +187,9 @@ tests power losses without risk.
 1. The `raid` command accepts real disks, still without a module. **Done.**
 2. Module that only reads: finds the disks, shows the device, unloads cleanly.
    **Done** (`module/`).
-3. Writes: FFS on the device. **Done.** The journal too. **Next**, before step
-   4: immediate creation, then the pauses in background work, as described above.
+3. Writes: FFS on the device. **Done.** The journal too. Immediate creation
+   and large disks are done as well. **Next**, before step 4: the pauses in
+   background work, then the disk interface, as described above.
 4. Disk errors: the disk leaves the array and the spare takes over.
 5. Online changes with the file system mounted.
 

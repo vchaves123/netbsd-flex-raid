@@ -3,7 +3,7 @@ with Raid.Layout;
 package body Raid.Metadata is
    use Raid.Tables;
 
-   Magic : constant U64 := 16#33_58_45_4C_46_44_49_52#;
+   Magic : constant U64 := 16#34_58_45_4C_46_44_49_52#;
 
    --  Label: magic, length, disk identity, checksum of the tables, and
    --  checksum of the label itself.
@@ -107,6 +107,7 @@ package body Raid.Metadata is
          Put_Flag (S.Zones (Id).In_Use);
          if S.Zones (Id).In_Use then
             Put_Flag (S.Zones (Id).Dirty);
+            Put_Flag (S.Zones (Id).Blank);
             Put (1, U64 (Raid_Kind'Pos (S.Zones (Id).Kind)));
             Put (1, U64 (S.Zones (Id).Width));
             for C in 0 .. S.Zones (Id).Width - 1 loop
@@ -212,7 +213,7 @@ package body Raid.Metadata is
       for I in S.Name'Range loop
          S.Name (I) := Character'Val (Number (1, 0, 255));
       end loop;
-      S.Piece_Blocks := Number (4, 1, 2 ** 20, 1);
+      S.Piece_Blocks := Number (4, 1, Max_Piece_Blocks, 1);
       S.Journal_Blocks := Number (4, 0, 2 ** 20, 1);
       S.Journaled := Flag;
       S.Pieces := Number (4, 0, Max_Pieces, 1);
@@ -235,6 +236,7 @@ package body Raid.Metadata is
          S.Zones (Id).In_Use := Flag;
          if S.Zones (Id).In_Use then
             S.Zones (Id).Dirty := Flag;
+            S.Zones (Id).Blank := Flag;
             S.Zones (Id).Kind := Kind;
             S.Zones (Id).Width := Number (1, 2, Max_Disks);
             if S.Zones (Id).Width < Layout.Min_Width (S.Zones (Id).Kind) then

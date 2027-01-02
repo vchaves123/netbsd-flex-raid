@@ -1,7 +1,6 @@
 with Raid;          use Raid;
 with Raid.Assembly;
 with Raid.Data;
-with Raid.IO;
 with Raid.Memory;
 with Raid.Tables;
 with Raid.Volume;
@@ -148,7 +147,7 @@ package body Flexraid_Core is
    function Flush return int is
       Ok : Boolean := not Broken;
    begin
-      Raid.IO.Flush (Ok);
+      Raid.Data.Flush (Tables.all, Ok);
       Broken := not Ok;
       return (if Ok then 0 else EIO);
    end Flush;

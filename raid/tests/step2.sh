@@ -54,6 +54,6 @@ disks 3 1408
 ok create data --type raid5 --spares 0 --piece 64K $(names 0 2) --yes
 ok write data --all
 CHECKS=$((CHECKS + 1))
-echo damage | dd of=disk1.img bs=65536 seek=9 conv=notrunc 2>/dev/null
+echo damage | dd of=disk1.img bs=65536 seek=13 conv=notrunc 2>/dev/null
 "$RAID" check data > out 2>&1 && fail "damage was not noticed"
 has ' 1 bad|[1-9][0-9]* wrong'

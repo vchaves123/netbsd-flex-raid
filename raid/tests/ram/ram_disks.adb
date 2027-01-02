@@ -28,9 +28,10 @@ package body Ram_Disks is
 
    procedure Erase is
    begin
+      --  Garbage, as on used disks.
       for D in Ram_Slot loop
-         Cache (D) := (others => 0);
-         Safe (D) := (others => 0);
+         Cache (D) := (others => 16#A5#);
+         Safe (D) := (others => 16#A5#);
       end loop;
       Unsafe := (others => (others => False));
       Present := (others => False);
